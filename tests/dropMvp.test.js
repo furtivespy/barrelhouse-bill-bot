@@ -290,19 +290,16 @@ describe("modRole and dropChannel setting helpers", () => {
       raw: "Drop Mods",
       id: null,
       name: "Drop Mods",
-      isMention: false,
     });
     expect(parseRoleSetting("1234567890")).toEqual({
       raw: "1234567890",
       id: "1234567890",
       name: "1234567890",
-      isMention: false,
     });
     expect(parseRoleSetting("<@&9876543210>")).toEqual({
       raw: "<@&9876543210>",
       id: "9876543210",
       name: null,
-      isMention: true,
     });
     expect(parseRoleSetting("  ")).toBeNull();
   });
@@ -363,39 +360,61 @@ describe("modRole and dropChannel setting helpers", () => {
     expect(hasDropManagePermission(adminOnly, { modRole: "Drop Mods" })).toBe(false);
   });
 
-  test("resolveConfiguredDropChannel rejects cross-guild and unsendable channels", async () => {
-    const otherGuildChannel = createChannel("ch-other", { name: "drops", guildId: "guild-2" });
-    const voiceChannel = createChannel("ch-voice", {
+  test("resolveConfiguredDropChannel rejects cross-guild, DM, and unsendable channels by id and name", async () => {
+    const otherGuildChannel = createChannel("222222222", { name: "drops", guildId: "guild-2" });
+    const voiceChannel = createChannel("333333333", {
       name: "voice-drops",
       guildId: "guild-1",
       sendable: false,
     });
+    const dmChannel = createChannel("444444444", {
+      name: "dm-channel",
+      guildId: undefined,
+      sendable: true,
+    });
+    delete dmChannel.guildId;
+    const validChannel = createChannel("555555555", { name: "good-drops", guildId: "guild-1" });
+
+    const fetchedById = new Map([[dmChannel.id, dmChannel]]);
     const client = {
       channels: {
         cache: new Collection([
           [otherGuildChannel.id, otherGuildChannel],
           [voiceChannel.id, voiceChannel],
+          [validChannel.id, validChannel],
         ]),
+        fetch: async (id) => fetchedById.get(id) || null,
       },
     };
-    const interaction = { guildId: "guild-1", channelId: "ch-1", guild: { id: "guild-1" } };
+    const interaction = { guildId: "guild-1", channelId: "111111111", guild: { id: "guild-1" } };
 
-    const crossGuild = await resolveConfiguredDropChannel(client, interaction, "ch-other");
-    expect(crossGuild.configured).toBe(true);
-    expect(crossGuild.channel).toBeNull();
+    for (const bad of ["222222222", "<#222222222>", "#drops", "333333333", "#voice-drops", "444444444", "<#444444444>"]) {
+      const result = await resolveConfiguredDropChannel(client, interaction, bad);
+      expect(result.configured).toBe(true);
+      expect(result.channel).toBeNull();
+    }
 
-    const unsendable = await resolveConfiguredDropChannel(client, interaction, "ch-voice");
-    expect(unsendable.configured).toBe(true);
-    expect(unsendable.channel).toBeNull();
+    const ok = await resolveConfiguredDropChannel(client, interaction, "555555555");
+    expect(ok.configured).toBe(true);
+    expect(ok.channelId).toBe("555555555");
   });
 
-  test("resolveModDrop falls back to defaultChannelId when current channel has no drop", () => {
+  test("resolveModDrop prefers open drops in defaultChannelId over stale closed drops in current channel", () => {
     const store = new DropStore({ filename: ":memory:" });
-    const drop = store.createDrop({
-      id: "drop-1",
+    store.createDrop({
+      id: "drop-old-closed",
+      guildId: "guild-1",
+      channelId: "ch-mod",
+      bottleName: "Old Closed",
+      status: "closed",
+      createdBy: "mod-1",
+    });
+    const openInDefault = store.createDrop({
+      id: "drop-open-default",
       guildId: "guild-1",
       channelId: "ch-drops",
       bottleName: "Stagg",
+      status: "open",
       createdBy: "mod-1",
     });
 
@@ -405,7 +424,7 @@ describe("modRole and dropChannel setting helpers", () => {
         channelId: "ch-mod",
         defaultChannelId: "ch-drops",
       }).id
-    ).toBe(drop.id);
+    ).toBe(openInDefault.id);
     store.close();
   });
 });
@@ -629,6 +648,75 @@ describe("MVP mod role and drop channel integration", () => {
         .fields.find((f) => f.name === "Allocated");
       expect(allocatedField.value).toBe("1. <@user-2>\n2. <@user-3>");
       expect(finalEdit.components[0].toJSON().components[0].disabled).toBe(true);
+    } finally {
+      harness.close();
+    }
+  });
+
+  test("when targetChannel.send fails, deferred ephemeral reply is kept instead of deleted", async () => {
+    const failingChannel = createChannel("777888999", { name: "locked-drops", guildId: "guild-1" });
+    failingChannel.send = async () => {
+      throw new Error("Missing Permissions");
+    };
+    const harness = createHarness({
+      channels: [
+        createChannel("ch-mod", { name: "mod-chat", guildId: "guild-1" }),
+        failingChannel,
+      ],
+      settingsOverrides: { dropChannel: "777888999" },
+    });
+
+    try {
+      const interaction = harness.makeCommandInteraction({
+        commandName: "drop",
+        subcommand: "create",
+        channelId: "ch-mod",
+        values: { bottle: "Blanton's" },
+        userId: "mod-1",
+        roleIds: ["role-mod"],
+      });
+      let deleted = 0;
+      interaction.deleteReply = async () => {
+        deleted += 1;
+      };
+
+      await routeInteraction(harness.client, interaction);
+
+      expect(deleted).toBe(0);
+      expect(interaction.deferred).toBe(true);
+      expect(interaction.editReplies).toEqual([{ content: "Could not post the drop." }]);
+      expect(harness.drops.listDrops({ guildId: "guild-1" })).toHaveLength(0);
+    } finally {
+      harness.close();
+    }
+  });
+
+  test("/settings reset respects config.defaultSettings when stored default predates dropChannel", async () => {
+    const harness = createHarness();
+    try {
+      // Simulate an upgraded settings.sqlite whose "default" row has no dropChannel key,
+      // while config.defaultSettings sets one.
+      harness.client.settings.set("default", {
+        modRole: "Moderator",
+        adminRole: "Administrator",
+        systemNotice: "true",
+      });
+      harness.client.config.defaultSettings = {
+        ...DEFAULT_SETTINGS,
+        dropChannel: "#bottle-drops",
+      };
+      harness.client.writeSettings("guild-1", { dropChannel: "#other-drops" });
+
+      const reset = harness.makeCommandInteraction({
+        commandName: "settings",
+        subcommand: "reset",
+        values: { key: "dropChannel" },
+        userId: "admin-1",
+        roleIds: ["role-admin"],
+      });
+      await routeInteraction(harness.client, reset);
+
+      expect(lastPrivateReply(reset).content).toBe("dropChannel reset to default `#bottle-drops`");
     } finally {
       harness.close();
     }

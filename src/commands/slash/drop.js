@@ -132,7 +132,7 @@ async function deletePostedMessage(interaction, posted) {
     await posted.delete();
     return;
   }
-  if (typeof interaction?.deleteReply === "function") {
+  if (!interaction?.deferred && typeof interaction?.deleteReply === "function") {
     await interaction.deleteReply();
   }
 }
@@ -348,7 +348,7 @@ class Drop extends SlashCommand {
     if (target.configured && !target.channel) {
       await replyPrivately(
         interaction,
-        `Could not find the configured drop channel (\`${target.raw}\`). Check \`/settings get dropChannel\` or reset it with \`/settings reset dropChannel\`.`
+        `Could not find the configured drop channel (\`${target.raw}\`). Check \`/settings get key:dropChannel\` or reset it with \`/settings reset key:dropChannel\`.`
       );
       return;
     }

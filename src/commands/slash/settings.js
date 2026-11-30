@@ -5,10 +5,10 @@ import {
 } from "discord.js";
 import SlashCommand from "../../base/SlashCommand.js";
 import {
-  DEFAULT_SETTINGS,
   SETTINGS_KEYS,
   guildFromInteraction,
   isKnownSettingKey,
+  resolveDefaults,
 } from "../../util/settings.js";
 
 function addKeyOption(option, description) {
@@ -83,7 +83,7 @@ class Settings extends SlashCommand {
     const guild = guildFromInteraction(interaction);
     const settings = this.client.getSettings(guild);
     const defaults = {
-      ...DEFAULT_SETTINGS,
+      ...resolveDefaults(this.client.config?.defaultSettings),
       ...(this.client.settings?.get("default") || {}),
     };
 

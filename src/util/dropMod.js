@@ -35,12 +35,12 @@ function parseRoleSetting(raw) {
   if (!trimmed) return null;
   const mentionMatch = trimmed.match(ROLE_MENTION_RE);
   if (mentionMatch) {
-    return { raw: trimmed, id: mentionMatch[1], name: null, isMention: true };
+    return { raw: trimmed, id: mentionMatch[1], name: null };
   }
   if (SNOWFLAKE_RE.test(trimmed)) {
-    return { raw: trimmed, id: trimmed, name: trimmed, isMention: false };
+    return { raw: trimmed, id: trimmed, name: trimmed };
   }
-  return { raw: trimmed, id: null, name: trimmed, isMention: false };
+  return { raw: trimmed, id: null, name: trimmed };
 }
 
 function parseChannelSetting(raw) {
@@ -157,7 +157,7 @@ function hasDropManagePermission(interaction, settings) {
 
 function isUsableGuildChannel(channel, guildId) {
   if (!channel || typeof channel.send !== "function") return false;
-  if (channel.guildId && guildId && channel.guildId !== guildId) return false;
+  if (guildId && channel.guildId !== guildId) return false;
   return true;
 }
 
@@ -177,8 +177,7 @@ function findCachedChannelByName(client, interaction, name) {
     if (
       channel?.name &&
       String(channel.name).toLowerCase() === wanted &&
-      (!guildId || channel.guildId === guildId) &&
-      typeof channel.send === "function"
+      isUsableGuildChannel(channel, guildId)
     ) {
       return channel;
     }
@@ -241,7 +240,7 @@ function resolveCachedDropChannelId(client, interaction, dropChannelSetting) {
       interaction?.guild?.channels?.cache?.get?.(parsed.id) ??
       client?.channels?.cache?.get?.(parsed.id) ??
       null;
-    if (cached && cached.guildId && interaction?.guildId && cached.guildId !== interaction.guildId) {
+    if (cached && !isUsableGuildChannel(cached, interaction?.guildId)) {
       return null;
     }
     return parsed.id;
@@ -257,7 +256,7 @@ function readDropRef(interaction) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-function findDropInChannel(store, guildId, channelId) {
+function findOpenDropInChannel(store, guildId, channelId) {
   const open = store.listDrops({ guildId, channelId, status: "open" });
   if (open.length === 1) return open[0];
   if (open.length > 1) {
@@ -265,7 +264,7 @@ function findDropInChannel(store, guildId, channelId) {
       "Multiple open drops in this channel. Pass the drop option to choose one."
     );
   }
-  return store.listDrops({ guildId, channelId })[0] || null;
+  return null;
 }
 
 function resolveModDrop(store, { guildId, channelId, defaultChannelId, dropRef } = {}) {
@@ -292,12 +291,21 @@ function resolveModDrop(store, { guildId, channelId, defaultChannelId, dropRef }
     throw new DropValidationError("That drop could not be found.");
   }
 
-  const inCurrent = findDropInChannel(store, guildId, channelId);
-  if (inCurrent) return inCurrent;
+  const openInCurrent = findOpenDropInChannel(store, guildId, channelId);
+  if (openInCurrent) return openInCurrent;
 
-  if (defaultChannelId && defaultChannelId !== channelId) {
-    const inDefault = findDropInChannel(store, guildId, defaultChannelId);
-    if (inDefault) return inDefault;
+  const hasFallbackChannel = Boolean(defaultChannelId && defaultChannelId !== channelId);
+  if (hasFallbackChannel) {
+    const openInDefault = findOpenDropInChannel(store, guildId, defaultChannelId);
+    if (openInDefault) return openInDefault;
+  }
+
+  const latestInCurrent = store.listDrops({ guildId, channelId })[0];
+  if (latestInCurrent) return latestInCurrent;
+
+  if (hasFallbackChannel) {
+    const latestInDefault = store.listDrops({ guildId, channelId: defaultChannelId })[0];
+    if (latestInDefault) return latestInDefault;
   }
 
   throw new DropValidationError(
