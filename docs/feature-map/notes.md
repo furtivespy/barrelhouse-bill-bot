@@ -11,8 +11,8 @@ Hand-written companion to the generated `INDEX.md`. One section per slash comman
 
 Create and manage bourbon bottle drops, sign-ups, waitlists, pickups, CSV export, and manual/timed closes.
 
-- Seed: `/drop create` needs no prior rows; `/drop close`, `/drop cancel`, `/drop list`, `/drop remove`, `/drop pickup`, and `/drop export` operate on an existing drop in the channel (or named via the optional `drop` autocomplete option). Non-create subcommands require `ManageMessages` (`actor: { mod: true }`).
-- Reach: `bun run control execute scripts/control-fixtures/drop-lifecycle.js --contains "Drop closed"` exercises `/drop create`, pressing the **In** button (`drop:in:<id>`) for allocation + waitlist, `/drop list`, and `/drop close`. Real-time `DropCloser` timers across restarts and Discord's client-side `ManageMessages` visibility must be verified in Discord.
+- Seed: `/drop create` needs no prior rows (posts to the server's configured `dropChannel` if set, otherwise the current channel); `/drop close`, `/drop cancel`, `/drop list`, `/drop remove`, `/drop pickup`, and `/drop export` operate on an existing drop in the channel (falling back to `dropChannel`, or named via the optional `drop` autocomplete option). All `/drop` subcommands and pickup buttons require the server's configured `modRole` (`actor: { mod: true }`), while the **In** button (`drop:in:<id>`) stays open to all members.
+- Reach: `bun run control execute scripts/control-fixtures/drop-lifecycle.js --contains "Drop closed"` exercises `/drop create`, pressing the **In** button (`drop:in:<id>`) for allocation + waitlist, `/drop list`, and `/drop close`. Real-time `DropCloser` timers across restarts and live channel posting must be verified in Discord.
 
 ## /ping
 
@@ -23,10 +23,10 @@ Replies ephemerally with a Pong embed and an **Again** button that proves compon
 
 ## /settings
 
-Administrator command to view, override, or reset per-guild settings (`modRole`, `adminRole`, `systemNotice`) stored in `settings.sqlite`.
+Administrator command to view, override, or reset per-guild settings (`modRole`, `adminRole`, `systemNotice`, `dropChannel`) stored in `settings.sqlite`.
 
 - Seed: none (`BunEnmap` seeds `default` automatically). Requires `Administrator` role (`actor: { admin: true }`) unless `QA_UNLOCK_ADMIN_COMMANDS=1`.
-- Reach: `session.run("settings", { subcommand: "show" })`, then `subcommand: "set"` with `strings: { key: "modRole", value: "Staff" }`, then `subcommand: "get"` or `subcommand: "reset"`. Client-side Administrator hiding in Discord cannot be proved locally.
+- Reach: `session.run("settings", { subcommand: "show" })`, then `subcommand: "set"` with `strings: { key: "modRole", value: "Staff" }` or `strings: { key: "dropChannel", value: "#drops" }`, then `subcommand: "get"` or `subcommand: "reset"`. Client-side Administrator hiding in Discord cannot be proved locally.
 
 ## /status
 

@@ -6,7 +6,7 @@ Each entry lists its code roots and current ADRs (`none` when no ADR applies). A
 
 ## Guild settings store
 
-Per-server overrides (`modRole`, `adminRole`, `systemNotice`) merged over defaults and persisted in `{dataDir}/settings.sqlite`.
+Per-server overrides (`modRole`, `adminRole`, `systemNotice`, `dropChannel`) merged over defaults and persisted in `{dataDir}/settings.sqlite`.
 
 - Code: `src/db/BunEnmap.js`, `src/db/dataDir.js`, `src/util/settings.js`, `src/commands/slash/settings.js`
 - ADRs: [0001](adr/0001-data-scope-changes-need-migration.md)

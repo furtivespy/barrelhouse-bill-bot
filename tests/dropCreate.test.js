@@ -400,16 +400,30 @@ describe("drop embed and In button rendering", () => {
   });
 });
 
+function modRoleContext(allowed = true, roleName = "Moderator") {
+  return {
+    guild: {
+      id: "guild-1",
+      roles: {
+        cache: new Map([["role-mod", { id: "role-mod", name: roleName }]]),
+      },
+    },
+    member: {
+      roles: {
+        cache: allowed ? new Map([["role-mod", { id: "role-mod", name: roleName }]]) : new Map(),
+      },
+    },
+  };
+}
+
 describe("/drop create", () => {
-  test("exposes slash metadata, create options, and ManageMessages default", () => {
+  test("exposes slash metadata, create options, and no ManageMessages default", () => {
     const command = new Drop({ logger: silentLogger() });
     const json = command.data.toJSON();
 
     expect(command.data.name).toBe(DROP_COMMAND_NAME);
     expect(command.conf.permLevel).toBe("User");
-    expect(json.default_member_permissions).toBe(
-      String(PermissionsBitField.Flags.ManageMessages)
-    );
+    expect(json.default_member_permissions).toBeUndefined();
     expect(json.dm_permission).toBe(false);
 
     const create = json.options.find((option) => option.name === "create");
@@ -435,6 +449,7 @@ describe("/drop create", () => {
       guildId: "guild-1",
       channelId: "channel-9",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       options: optionBag({
         bottle: "EH Taylor Small Batch",
         price: "$59.99",
@@ -491,6 +506,7 @@ describe("/drop create", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       options: optionBag({ bottle: "  " }),
       reply: async (payload) => replies.push(payload),
     });
@@ -514,6 +530,7 @@ describe("/drop create", () => {
       guildId: "guild-1",
       channelId: "channel-9",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       options: optionBag({ bottle: "Weller Antique", limit: 6 }),
       deferred: false,
       replied: false,
@@ -559,6 +576,7 @@ describe("/drop create", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       options: optionBag({ bottle: "Eagle Rare" }),
       reply: async (payload) => replies.push(payload),
       fetchReply: async () => posted,
@@ -583,6 +601,7 @@ describe("/drop create", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       options: optionBag({ bottle: "Blanton's" }),
       reply: async (payload) => replies.push(payload),
       fetchReply: async () => {
@@ -609,6 +628,7 @@ describe("/drop create", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       options: optionBag({ bottle: "EH Taylor" }),
       deferred: false,
       replied: false,
@@ -645,6 +665,7 @@ describe("/drop create", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       options: optionBag({ bottle: "Weller" }),
       deferred: false,
       replied: false,
@@ -675,6 +696,7 @@ describe("/drop create", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: {},
+      ...modRoleContext(true),
       options: optionBag({ bottle: "X" }),
       reply: async (payload) => replies.push(payload),
     });
@@ -694,6 +716,7 @@ describe("/drop create", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       options: optionBag({
         bottle: "X",
         close_time: "2026-10-24T18:00",

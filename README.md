@@ -3,7 +3,7 @@ Barrelhouse Bill
 
 A Discord bot that likes to drink bourbon. Built from the Stancy starter (Bun, discord.js v14, SQLite per-server settings, container deploy).
 
-Right now the bot answers `/ping`, `/status`, `/settings`, `/drop create`, `/drop close`, `/drop cancel`, and the mod drop tools (`/drop list`, `/drop remove`, `/drop pickup`, `/drop export`). Pressing **In** allocates a bottle first-come, first-served, or waitlists you once the limit is reached. A drop with a close time closes itself at that time, including after a bot restart.
+Right now the bot answers `/ping`, `/status`, `/settings`, `/drop create`, `/drop close`, `/drop cancel`, and the mod drop tools (`/drop list`, `/drop remove`, `/drop pickup`, `/drop export`). Pressing **In** allocates a bottle first-come, first-served, or waitlists you once the limit is reached. A drop with a close time closes itself at that time, including after a bot restart. See [docs/mod-guide.md](docs/mod-guide.md) for a quick guide on setting up and running a drop.
 
 ## Local development
 
@@ -23,7 +23,7 @@ Every process env var the code reads is listed in `.env.example`.
 Optional:
 
 * `bugsnagKey` (config) — when set, `error` logs are reported to Bugsnag. When unset, blank, or the placeholder `abc123`, the logger stays on the console only.
-* `defaultSettings` — per-server defaults (`modRole`, `adminRole`, `systemNotice`) merged with guild overrides stored in SQLite
+* `defaultSettings` — per-server defaults (`modRole`, `adminRole`, `systemNotice`, `dropChannel`) merged with guild overrides stored in SQLite
 * `botOwnerId` — Discord user id treated as Bot Owner for permission checks. If unset, the Discord application owner (fetched on `clientReady`) is used.
 * `timezone` — IANA zone used when `/drop create` is given a close time without `Z` or an offset. Defaults to `America/New_York` (Syracuse). Explicit `Z` / offsets are honored as written.
 * `BILL_DATA_DIR` (env) — local directory for SQLite files (defaults to `./data`). In a container this is always `/data`.
@@ -127,8 +127,8 @@ The image expects:
 
 * `/ping` - replies with Pong and an **Again** button (proves component routing)
 * `/status` - uptime, package version, and server count
-* `/settings` - administrators view or set `modRole`, `adminRole`, and `systemNotice` per server
-* `/drop create` - mods with Manage Messages post a bottle drop embed and an **In** button. Pressing **In** signs you up (allocated or waitlisted) and updates the live count.
+* `/settings` - administrators view or set `modRole`, `adminRole`, `systemNotice`, and `dropChannel` per server
+* `/drop create` - members with the server's configured `modRole` post a bottle drop embed and an **In** button (to `dropChannel` if set, otherwise the current channel). Pressing **In** signs you up privately (allocated or waitlisted, no DMs) and updates the live count.
 * `/drop close` / `/drop cancel` - mods close a drop (disables **In**, posts the final allocated list) or cancel it. Timed closes still fire after a restart.
 * `/drop list` / `/drop remove` / `/drop pickup` / `/drop export` - mods list sign-ups, remove people (waitlist moves up), mark pickups/no-shows, and download a CSV
 
