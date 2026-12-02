@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import {
   AttachmentBuilder,
   SlashCommandBuilder,
-  PermissionsBitField,
   MessageFlags,
 } from "discord.js";
 import SlashCommand from "../../base/SlashCommand.js";
@@ -14,16 +13,19 @@ import {
   SignupNotFoundError,
 } from "../../db/drops.js";
 import {
-  DROP_MANAGE_DENIED,
   buildModListPayload,
   buildSignupCsv,
   csvFilename,
   dropAutocompleteChoices,
+  formatDropManageDenied,
   formatPickupReply,
   formatRemoveReply,
   hasDropManagePermission,
   parsePickupButtonCustomId,
   readDropRef,
+  resolveCachedDropChannelId,
+  resolveConfiguredDropChannel,
+  resolveDropSettings,
   resolveModDrop,
 } from "../../util/dropMod.js";
 import {
@@ -102,12 +104,12 @@ async function tryReplyPrivately(interaction, content, logger) {
   }
 }
 
-async function postDropMessage(interaction, payload) {
-  if (typeof interaction.channel?.send === "function") {
+async function postDropMessage(interaction, payload, targetChannel = interaction.channel) {
+  if (typeof targetChannel?.send === "function") {
     if (!interaction.deferred && !interaction.replied && typeof interaction.deferReply === "function") {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     }
-    const posted = await interaction.channel.send(payload);
+    const posted = await targetChannel.send(payload);
     if (!posted?.id) {
       throw new Error("channel send did not return a message id");
     }
@@ -130,7 +132,7 @@ async function deletePostedMessage(interaction, posted) {
     await posted.delete();
     return;
   }
-  if (typeof interaction?.deleteReply === "function") {
+  if (!interaction?.deferred && typeof interaction?.deleteReply === "function") {
     await interaction.deleteReply();
   }
 }
@@ -147,7 +149,6 @@ class Drop extends SlashCommand {
     this.data = new SlashCommandBuilder()
       .setName(this.help.name)
       .setDescription(this.help.description)
-      .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageMessages)
       .setDMPermission(false)
       .addSubcommand((subcommand) =>
         subcommand
@@ -301,6 +302,10 @@ class Drop extends SlashCommand {
   }
 
   async executeCreate(interaction) {
+    if (await this.denyUnlessDropManager(interaction)) {
+      return;
+    }
+
     let fields;
     try {
       fields = parseDropCreateInput(readCreateOptions(interaction), {
@@ -334,10 +339,27 @@ class Drop extends SlashCommand {
       return;
     }
 
+    const settings = this.resolveGuildSettings(interaction);
+    const target = await resolveConfiguredDropChannel(
+      this.client,
+      interaction,
+      settings?.dropChannel
+    );
+    if (target.configured && !target.channel) {
+      await replyPrivately(
+        interaction,
+        `Could not find the configured drop channel (\`${target.raw}\`). Check \`/settings get key:dropChannel\` or reset it with \`/settings reset key:dropChannel\`.`
+      );
+      return;
+    }
+
+    const targetChannelId = target.channelId || interaction.channelId;
+    const postedElsewhere = Boolean(targetChannelId && targetChannelId !== interaction.channelId);
+
     const draft = {
       id: randomUUID(),
       guildId: interaction.guildId,
-      channelId: interaction.channelId,
+      channelId: targetChannelId,
       createdBy: interaction.user.id,
       status: "open",
       ...fields,
@@ -349,8 +371,9 @@ class Drop extends SlashCommand {
     });
 
     let posted;
+    let via;
     try {
-      ({ posted } = await postDropMessage(interaction, payload));
+      ({ posted, via } = await postDropMessage(interaction, payload, target.channel));
     } catch (error) {
       this.client?.logger?.error(error, "drop create");
       try {
@@ -378,15 +401,18 @@ class Drop extends SlashCommand {
           postedOk = await this.ensureCreatedDropSettled(posted, current);
         }
         const ack = postedOk
-          ? "Drop posted and closed (the close time was already past)."
+          ? postedElsewhere
+            ? `Drop posted in <#${targetChannelId}> and closed (the close time was already past).`
+            : "Drop posted and closed (the close time was already past)."
           : "The drop closed because the close time was already past, but the public post could not be updated. Try /drop close.";
-        if (typeof interaction.channel?.send === "function" || !postedOk) {
+        if (via === "send" || !postedOk) {
           await tryReplyPrivately(interaction, ack, this.client?.logger);
         }
         return current;
       }
-      if (typeof interaction.channel?.send === "function") {
-        await tryReplyPrivately(interaction, "Drop posted.", this.client?.logger);
+      if (via === "send") {
+        const ack = postedElsewhere ? `Drop posted in <#${targetChannelId}>.` : "Drop posted.";
+        await tryReplyPrivately(interaction, ack, this.client?.logger);
       }
       return current;
     } catch (error) {
@@ -405,6 +431,10 @@ class Drop extends SlashCommand {
     }
   }
 
+  resolveGuildSettings(interaction) {
+    return resolveDropSettings(interaction, this.client);
+  }
+
   requireDropStore() {
     const store = this.client?.drops;
     if (!store) {
@@ -414,18 +444,26 @@ class Drop extends SlashCommand {
   }
 
   resolveCommandDrop(interaction) {
+    const settings = this.resolveGuildSettings(interaction);
+    const defaultChannelId = resolveCachedDropChannelId(
+      this.client,
+      interaction,
+      settings?.dropChannel
+    );
     return resolveModDrop(this.requireDropStore(), {
       guildId: interaction.guildId,
       channelId: interaction.channelId,
+      defaultChannelId,
       dropRef: readDropRef(interaction),
     });
   }
 
   async denyUnlessDropManager(interaction) {
-    if (hasDropManagePermission(interaction)) {
+    const settings = this.resolveGuildSettings(interaction);
+    if (hasDropManagePermission(interaction, settings)) {
       return false;
     }
-    await replyPrivately(interaction, DROP_MANAGE_DENIED);
+    await replyPrivately(interaction, formatDropManageDenied(settings?.modRole));
     return true;
   }
 
@@ -600,6 +638,13 @@ class Drop extends SlashCommand {
   }
 
   async autocomplete(interaction) {
+    if (!hasDropManagePermission(interaction, this.resolveGuildSettings(interaction))) {
+      if (typeof interaction.respond === "function") {
+        await interaction.respond([]);
+      }
+      return;
+    }
+
     const focused = interaction.options?.getFocused?.(true);
     if (focused?.name !== "drop") {
       if (typeof interaction.respond === "function") {

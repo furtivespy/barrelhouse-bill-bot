@@ -125,8 +125,10 @@ async function createSession(base = {}, sharedResults = []) {
   const guildId = base.guildId || "guild-control-1";
   const channelId = base.channelId || "channel-control-1";
 
-  const makeChannel = (cid) => ({
+  const makeChannel = (cid, name = cid) => ({
     id: cid,
+    name,
+    guildId,
     async send(payload) {
       const id = `msg-${nextMessageId++}`;
       const record = {
@@ -161,11 +163,21 @@ async function createSession(base = {}, sharedResults = []) {
     },
   });
 
-  const channel = makeChannel(channelId);
+  const channel = makeChannel(channelId, base.channelName || channelId);
   const channelsCache = new Collection([[channelId, channel]]);
+  for (const extra of base.channels || []) {
+    const ch = makeChannel(extra.id, extra.name || extra.id);
+    channelsCache.set(ch.id, ch);
+  }
   const guild = {
     id: guildId,
     ownerId: base.ownerId || "owner-1",
+    channels: {
+      cache: channelsCache,
+      async fetch(id) {
+        return channelsCache.get(id) || null;
+      },
+    },
     roles: {
       cache: new Collection([
         ["role-mod", { id: "role-mod", name: defaultSettings.modRole }],

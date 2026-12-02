@@ -9,6 +9,7 @@
   "defaultSettings": {
     "modRole": "Moderator",
     "adminRole": "Administrator",
-    "systemNotice": "true"
+    "systemNotice": "true",
+    "dropChannel": ""
   }
 }

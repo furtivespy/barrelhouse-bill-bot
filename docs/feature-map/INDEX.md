@@ -8,7 +8,7 @@ Create and manage bottle drops
 
 - Source: `src/commands/slash/drop.js`
 - Permission: User
-- Tests: `tests/commands.test.js`, `tests/dropClose.test.js`, `tests/dropCreate.test.js`, `tests/dropJoin.test.js`, `tests/dropMod.test.js`
+- Tests: `tests/commands.test.js`, `tests/dropClose.test.js`, `tests/dropCreate.test.js`, `tests/dropJoin.test.js`, `tests/dropMod.test.js`, `tests/dropMvp.test.js`
 - Subcommands: `create`, `close`, `cancel`, `list`, `remove`, `pickup`, `export`
 
 ## /ping
@@ -25,7 +25,7 @@ View or change this server's bot settings
 
 - Source: `src/commands/slash/settings.js`
 - Permission: Administrator
-- Tests: `tests/commands.test.js`
+- Tests: `tests/commands.test.js`, `tests/dropMvp.test.js`
 - Subcommands: `show`, `get`, `set`, `reset`
 
 ## /status

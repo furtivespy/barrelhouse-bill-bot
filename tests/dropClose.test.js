@@ -57,6 +57,22 @@ function optionBag(values = {}) {
   };
 }
 
+function modRoleContext(allowed = true, roleName = "Moderator") {
+  return {
+    guild: {
+      id: "guild-1",
+      roles: {
+        cache: new Map([["role-mod", { id: "role-mod", name: roleName }]]),
+      },
+    },
+    member: {
+      roles: {
+        cache: allowed ? new Map([["role-mod", { id: "role-mod", name: roleName }]]) : new Map(),
+      },
+    },
+  };
+}
+
 function commandInteraction({ subcommand, extras = {}, values = {} }) {
   const replies = [];
   const editReplies = [];
@@ -67,7 +83,7 @@ function commandInteraction({ subcommand, extras = {}, values = {} }) {
     guildId: "guild-1",
     channelId: "channel-1",
     user: { id: "mod-1" },
-    memberPermissions: managePerms(true),
+    ...modRoleContext(true),
     options: optionBag({ subcommand, ...values }),
     replies,
     editReplies,
@@ -565,6 +581,7 @@ describe("DropCloser", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       options: optionBag({
         subcommand: "create",
         bottle: "Weller",
@@ -591,6 +608,7 @@ describe("DropCloser", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       deferred: false,
       replied: false,
       options: optionBag({
@@ -808,6 +826,7 @@ describe("DropCloser", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       deferred: false,
       replied: false,
       options: optionBag({
@@ -847,6 +866,7 @@ describe("DropCloser", () => {
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
+      ...modRoleContext(true),
       deferred: false,
       replied: false,
       options: optionBag({

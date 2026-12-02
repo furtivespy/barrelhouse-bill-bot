@@ -5,10 +5,10 @@ import {
 } from "discord.js";
 import SlashCommand from "../../base/SlashCommand.js";
 import {
-  DEFAULT_SETTINGS,
   SETTINGS_KEYS,
   guildFromInteraction,
   isKnownSettingKey,
+  resolveDefaults,
 } from "../../util/settings.js";
 
 function addKeyOption(option, description) {
@@ -17,6 +17,10 @@ function addKeyOption(option, description) {
     .setDescription(description)
     .setRequired(true)
     .addChoices(...SETTINGS_KEYS.map((key) => ({ name: key, value: key })));
+}
+
+function formatSettingValue(value) {
+  return value === "" || value == null ? "_(not set)_" : `\`${value}\``;
 }
 
 class Settings extends SlashCommand {
@@ -63,7 +67,7 @@ class Settings extends SlashCommand {
   }
 
   formatSettings(settings) {
-    return SETTINGS_KEYS.map((key) => `${key}: \`${settings[key]}\``).join("\n");
+    return SETTINGS_KEYS.map((key) => `${key}: ${formatSettingValue(settings[key])}`).join("\n");
   }
 
   async execute(interaction) {
@@ -78,7 +82,10 @@ class Settings extends SlashCommand {
     const subcommand = interaction.options.getSubcommand();
     const guild = guildFromInteraction(interaction);
     const settings = this.client.getSettings(guild);
-    const defaults = this.client.settings?.get("default") || DEFAULT_SETTINGS;
+    const defaults = {
+      ...resolveDefaults(this.client.config?.defaultSettings),
+      ...(this.client.settings?.get("default") || {}),
+    };
 
     if (subcommand === "show") {
       await interaction.reply({
@@ -99,7 +106,7 @@ class Settings extends SlashCommand {
 
     if (subcommand === "get") {
       await interaction.reply({
-        content: `${key} is currently \`${settings[key]}\``,
+        content: `${key} is currently ${formatSettingValue(settings[key])}`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -116,7 +123,7 @@ class Settings extends SlashCommand {
       }
       this.client.writeSettings(interaction.guildId, { [key]: value });
       await interaction.reply({
-        content: `${key} set to \`${value}\``,
+        content: `${key} set to ${formatSettingValue(value)}`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -125,7 +132,7 @@ class Settings extends SlashCommand {
     if (subcommand === "reset") {
       this.client.writeSettings(interaction.guildId, { [key]: defaults[key] });
       await interaction.reply({
-        content: `${key} reset to default \`${defaults[key]}\``,
+        content: `${key} reset to default ${formatSettingValue(defaults[key])}`,
         flags: MessageFlags.Ephemeral,
       });
       return;

@@ -19,6 +19,7 @@ describe("settings merge", () => {
       modRole: "Moderator",
       adminRole: "Administrator",
       systemNotice: "true",
+      dropChannel: "",
     });
   });
 

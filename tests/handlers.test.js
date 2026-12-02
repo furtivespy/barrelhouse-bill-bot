@@ -337,9 +337,7 @@ describe("slash command registration", () => {
     const unlockedSettings = unlockedBody.find((cmd) => cmd.name === "settings");
     const unlockedDrop = unlockedBody.find((cmd) => cmd.name === "drop");
     expect(unlockedSettings.default_member_permissions).toBeNull();
-    expect(unlockedDrop.default_member_permissions).toBe(
-      String(PermissionsBitField.Flags.ManageMessages)
-    );
+    expect(unlockedDrop.default_member_permissions).toBeUndefined();
     expect(client.slash_commands.get("settings").data.toJSON().default_member_permissions).toBe(
       String(PermissionsBitField.Flags.Administrator)
     );
@@ -364,9 +362,7 @@ describe("slash command registration", () => {
     expect(settings.default_member_permissions).toBe(
       String(PermissionsBitField.Flags.Administrator)
     );
-    expect(drop.default_member_permissions).toBe(
-      String(PermissionsBitField.Flags.ManageMessages)
-    );
+    expect(drop.default_member_permissions).toBeUndefined();
   });
 
   test("warns in development when registering globally because no guild id is set", async () => {

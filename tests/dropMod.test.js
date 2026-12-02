@@ -84,6 +84,22 @@ function optionBag(values = {}) {
   };
 }
 
+function modRoleContext(allowed = true, roleName = "Moderator", roleId = "role-mod") {
+  return {
+    guild: {
+      id: "guild-1",
+      roles: {
+        cache: new Map([[roleId, { id: roleId, name: roleName }]]),
+      },
+    },
+    member: {
+      roles: {
+        cache: allowed ? new Map([[roleId, { id: roleId, name: roleName }]]) : new Map(),
+      },
+    },
+  };
+}
+
 function commandInteraction({ subcommand, extras = {}, values = {} }) {
   const replies = [];
   const editReplies = [];
@@ -94,7 +110,7 @@ function commandInteraction({ subcommand, extras = {}, values = {} }) {
     guildId: "guild-1",
     channelId: "channel-1",
     user: { id: "mod-1" },
-    memberPermissions: managePerms(true),
+    ...modRoleContext(true),
     options: optionBag({ subcommand, ...values }),
     replies,
     editReplies,
@@ -338,10 +354,10 @@ describe("mod list formatting and CSV", () => {
 });
 
 describe("/drop list, remove, pickup, export", () => {
-  test("exposes the mod subcommands and keeps ManageMessages on the command", () => {
+  test("exposes the mod subcommands without ManageMessages default permissions", () => {
     const command = new Drop({ logger: silentLogger() });
     const json = command.data.toJSON();
-    expect(json.default_member_permissions).toBe(String(PermissionsBitField.Flags.ManageMessages));
+    expect(json.default_member_permissions).toBeUndefined();
     expect(json.options.map((option) => option.name)).toEqual([
       "create",
       "close",
@@ -379,20 +395,21 @@ describe("/drop list, remove, pickup, export", () => {
     store.close();
   });
 
-  test("denies close/cancel/list/remove/pickup/export without Manage Messages", async () => {
+  test("denies create/close/cancel/list/remove/pickup/export without the configured modRole", async () => {
     const store = memoryDrops();
     seedLimitedDrop(store);
     const command = new Drop(dropClient(store));
     const replies = [];
 
-    for (const subcommand of ["close", "cancel", "list", "remove", "pickup", "export"]) {
+    for (const subcommand of ["create", "close", "cancel", "list", "remove", "pickup", "export"]) {
       const interaction = commandInteraction({
         subcommand,
         values: {
+          bottle: "Blanton's",
           user: { id: "user-1" },
           status: "picked_up",
         },
-        extras: { memberPermissions: managePerms(false) },
+        extras: { ...modRoleContext(false), memberPermissions: managePerms(true) },
       });
       await command.execute(interaction);
       replies.push(privatePayload(interaction));
@@ -555,7 +572,7 @@ describe("/drop list, remove, pickup, export", () => {
       customId: pickupButtonCustomId("drop-1", "user-2", "picked_up"),
       guildId: "guild-1",
       user: { id: "mod-1" },
-      memberPermissions: managePerms(true),
+      ...modRoleContext(true),
       deferred: false,
       replied: false,
       defers: [],
@@ -589,7 +606,7 @@ describe("/drop list, remove, pickup, export", () => {
       customId: pickupButtonCustomId("drop-1", "user-1", "picked_up"),
       guildId: "guild-2",
       user: { id: "mod-1" },
-      memberPermissions: managePerms(true),
+      ...modRoleContext(true),
       deferred: false,
       replied: false,
       defers: [],
@@ -644,7 +661,7 @@ describe("/drop list, remove, pickup, export", () => {
       customId: pickupButtonCustomId("drop-1", "user-2", "no_show"),
       guildId: "guild-1",
       user: { id: "mod-1" },
-      memberPermissions: managePerms(true),
+      ...modRoleContext(true),
       deferred: false,
       replied: false,
       defers: [],
@@ -665,7 +682,7 @@ describe("/drop list, remove, pickup, export", () => {
     store.close();
   });
 
-  test("pickup buttons are denied without Manage Messages", async () => {
+  test("pickup buttons are denied without the configured modRole", async () => {
     const store = memoryDrops();
     seedLimitedDrop(store);
     const command = new Drop(dropClient(store));
@@ -674,7 +691,8 @@ describe("/drop list, remove, pickup, export", () => {
       customId: pickupButtonCustomId("drop-1", "user-1", "no_show"),
       guildId: "guild-1",
       user: { id: "user-9" },
-      memberPermissions: managePerms(false),
+      ...modRoleContext(false),
+      memberPermissions: managePerms(true),
       reply: async (payload) => replies.push(payload),
     });
 
@@ -732,7 +750,7 @@ describe("/drop list, remove, pickup, export", () => {
     store.close();
   });
 
-  test("autocompletes guild drops by bottle name", async () => {
+  test("autocompletes guild drops by bottle name for mods and returns empty for non-mods", async () => {
     const store = memoryDrops();
     store.createDrop(sampleDrop({ id: "drop-a", bottleName: "Weller Antique" }));
     store.createDrop(sampleDrop({ id: "drop-b", bottleName: "Eagle Rare" }));
@@ -740,11 +758,19 @@ describe("/drop list, remove, pickup, export", () => {
     const responses = [];
     await command.autocomplete({
       guildId: "guild-1",
+      ...modRoleContext(true),
+      options: optionBag({ focused: { name: "drop", value: "well" } }),
+      respond: async (choices) => responses.push(choices),
+    });
+    await command.autocomplete({
+      guildId: "guild-1",
+      ...modRoleContext(false),
       options: optionBag({ focused: { name: "drop", value: "well" } }),
       respond: async (choices) => responses.push(choices),
     });
 
     expect(responses[0]).toEqual([{ name: "Weller Antique (open)", value: "drop-a" }]);
+    expect(responses[1]).toEqual([]);
     expect(dropAutocompleteChoices(store.listDrops({ guildId: "guild-1" }), "rare")).toEqual([
       { name: "Eagle Rare (open)", value: "drop-b" },
     ]);
@@ -843,8 +869,9 @@ describe("reply copy", () => {
     expect(formatPickupReply({ userId: "user-1", pickupStatus: "no_show" })).toBe(
       "Marked <@user-1> as a no-show."
     );
-    expect(hasDropManagePermission({ memberPermissions: managePerms(true) })).toBe(true);
-    expect(hasDropManagePermission({ memberPermissions: managePerms(false) })).toBe(false);
+    expect(hasDropManagePermission(modRoleContext(true))).toBe(true);
+    expect(hasDropManagePermission(modRoleContext(false))).toBe(false);
+    expect(hasDropManagePermission({ memberPermissions: managePerms(true) })).toBe(false);
     expect(hasDropManagePermission({})).toBe(false);
   });
 });

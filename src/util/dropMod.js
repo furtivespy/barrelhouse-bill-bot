@@ -3,15 +3,17 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
-  PermissionsBitField,
 } from "discord.js";
 import { DropValidationError, PICKUP_STATUSES } from "../db/drops.js";
 import { DROP_EMBED_COLOR, formatDropStatus } from "./dropPost.js";
+import { DEFAULT_SETTINGS, guildFromInteraction } from "./settings.js";
 
 const PICKUP_BUTTON_PREFIX = "drop:pickup:";
 const MAX_PICKUP_BUTTON_USERS = 5;
 const LIST_DESCRIPTION_LIMIT = 4000;
-const DROP_MANAGE_DENIED = "You need the Manage Messages permission to use this drop command.";
+const ROLE_MENTION_RE = /^<@&(\d+)>$/;
+const CHANNEL_MENTION_RE = /^<#(\d+)>$/;
+const SNOWFLAKE_RE = /^\d+$/;
 
 const SIGNUP_CSV_HEADERS = Object.freeze([
   "section",
@@ -28,10 +30,225 @@ function mention(userId) {
   return `<@${userId}>`;
 }
 
-function hasDropManagePermission(interaction) {
-  const perms = interaction?.memberPermissions ?? interaction?.member?.permissions;
-  if (!perms || typeof perms.has !== "function") return false;
-  return Boolean(perms.has(PermissionsBitField.Flags.ManageMessages));
+function parseRoleSetting(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return null;
+  const mentionMatch = trimmed.match(ROLE_MENTION_RE);
+  if (mentionMatch) {
+    return { raw: trimmed, id: mentionMatch[1], name: null };
+  }
+  if (SNOWFLAKE_RE.test(trimmed)) {
+    return { raw: trimmed, id: trimmed, name: trimmed };
+  }
+  return { raw: trimmed, id: null, name: trimmed };
+}
+
+function parseChannelSetting(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return null;
+  const mentionMatch = trimmed.match(CHANNEL_MENTION_RE);
+  if (mentionMatch) {
+    return { raw: trimmed, id: mentionMatch[1], name: null };
+  }
+  if (SNOWFLAKE_RE.test(trimmed)) {
+    return { raw: trimmed, id: trimmed, name: null };
+  }
+  const name = trimmed.replace(/^#/, "").trim();
+  if (!name) return null;
+  return { raw: trimmed, id: null, name };
+}
+
+function formatDropManageDenied(modRole = DEFAULT_SETTINGS.modRole) {
+  const parsed = parseRoleSetting(modRole);
+  if (!parsed) {
+    return "No mod role is configured for /drop commands. Ask an admin to set `modRole` with `/settings set`.";
+  }
+  const display = parsed.id ? `<@&${parsed.id}>` : `\`${parsed.name}\``;
+  return `Only members with the ${display} role can use /drop commands.`;
+}
+
+const DROP_MANAGE_DENIED = formatDropManageDenied(DEFAULT_SETTINGS.modRole);
+
+function collectionValues(collection) {
+  if (!collection) return [];
+  const source = collection.cache || collection;
+  if (Array.isArray(source)) return source;
+  if (typeof source.values === "function") return [...source.values()];
+  return [];
+}
+
+function roleIdOf(role) {
+  if (role == null) return null;
+  if (typeof role === "object") return role.id != null ? String(role.id) : null;
+  return String(role);
+}
+
+function memberHasRoleId(member, roleId) {
+  if (!member || roleId == null || roleId === "") return false;
+  const wanted = String(roleId);
+  const roles = member.roles;
+  if (!roles) return false;
+  if (Array.isArray(roles)) {
+    return roles.some((role) => roleIdOf(role) === wanted);
+  }
+  const cache = roles.cache || roles;
+  if (Array.isArray(cache)) {
+    return cache.some((role) => roleIdOf(role) === wanted);
+  }
+  if (typeof cache.has === "function") {
+    return cache.has(roleId) || cache.has(wanted);
+  }
+  return false;
+}
+
+function findGuildRoleByName(guild, roleName) {
+  if (!guild || !roleName) return null;
+  const wanted = roleName.toLowerCase();
+  for (const role of collectionValues(guild.roles)) {
+    if (role?.name && String(role.name).toLowerCase() === wanted) {
+      return role;
+    }
+  }
+  return null;
+}
+
+function memberHasRoleName(member, roleName) {
+  if (!member || !roleName) return false;
+  const wanted = roleName.toLowerCase();
+  for (const role of collectionValues(member.roles)) {
+    if (role && typeof role === "object" && role.name && String(role.name).toLowerCase() === wanted) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveDropSettings(interaction, client, settings) {
+  if (settings) return settings;
+  if (interaction?.settings) return interaction.settings;
+  const resolvedClient = client || interaction?.client;
+  if (typeof resolvedClient?.getSettings === "function") {
+    return resolvedClient.getSettings(guildFromInteraction(interaction));
+  }
+  return DEFAULT_SETTINGS;
+}
+
+function hasDropManagePermission(interaction, settings) {
+  const effectiveSettings = resolveDropSettings(interaction, null, settings);
+  const parsed = parseRoleSetting(effectiveSettings?.modRole);
+  if (!parsed || !interaction?.member) return false;
+
+  if (parsed.id && memberHasRoleId(interaction.member, parsed.id)) {
+    return true;
+  }
+
+  if (parsed.name) {
+    const guildRole = findGuildRoleByName(interaction.guild, parsed.name);
+    if (guildRole && memberHasRoleId(interaction.member, guildRole.id)) {
+      return true;
+    }
+    if (memberHasRoleName(interaction.member, parsed.name)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isUsableGuildChannel(channel, guildId) {
+  if (!channel || typeof channel.send !== "function") return false;
+  if (guildId && channel.guildId !== guildId) return false;
+  return true;
+}
+
+function findCachedChannelByName(client, interaction, name) {
+  const wanted = name.toLowerCase();
+  const guildId = interaction?.guildId;
+  for (const channel of collectionValues(interaction?.guild?.channels)) {
+    if (
+      channel?.name &&
+      String(channel.name).toLowerCase() === wanted &&
+      isUsableGuildChannel(channel, guildId)
+    ) {
+      return channel;
+    }
+  }
+  for (const channel of collectionValues(client?.channels)) {
+    if (
+      channel?.name &&
+      String(channel.name).toLowerCase() === wanted &&
+      isUsableGuildChannel(channel, guildId)
+    ) {
+      return channel;
+    }
+  }
+  return null;
+}
+
+async function resolveConfiguredDropChannel(client, interaction, dropChannelSetting) {
+  const parsed = parseChannelSetting(dropChannelSetting);
+  if (!parsed) {
+    return {
+      configured: false,
+      channel: interaction?.channel ?? null,
+      channelId: interaction?.channelId ?? null,
+      raw: null,
+    };
+  }
+
+  let channel = null;
+  if (parsed.id) {
+    channel =
+      interaction?.guild?.channels?.cache?.get?.(parsed.id) ??
+      client?.channels?.cache?.get?.(parsed.id) ??
+      null;
+    if (!channel && typeof interaction?.guild?.channels?.fetch === "function") {
+      try {
+        channel = await interaction.guild.channels.fetch(parsed.id);
+      } catch {
+        channel = null;
+      }
+    }
+    if (!channel && typeof client?.channels?.fetch === "function") {
+      try {
+        channel = await client.channels.fetch(parsed.id);
+      } catch {
+        channel = null;
+      }
+    }
+  } else if (parsed.name) {
+    channel = findCachedChannelByName(client, interaction, parsed.name);
+  }
+
+  if (!isUsableGuildChannel(channel, interaction?.guildId)) {
+    return { configured: true, channel: null, channelId: null, raw: parsed.raw };
+  }
+
+  return {
+    configured: true,
+    channel,
+    channelId: channel.id,
+    raw: parsed.raw,
+  };
+}
+
+function resolveCachedDropChannelId(client, interaction, dropChannelSetting) {
+  const parsed = parseChannelSetting(dropChannelSetting);
+  if (!parsed) return null;
+  if (parsed.id) {
+    const cached =
+      interaction?.guild?.channels?.cache?.get?.(parsed.id) ??
+      client?.channels?.cache?.get?.(parsed.id) ??
+      null;
+    if (cached && !isUsableGuildChannel(cached, interaction?.guildId)) {
+      return null;
+    }
+    return parsed.id;
+  }
+  if (parsed.name) {
+    return findCachedChannelByName(client, interaction, parsed.name)?.id ?? null;
+  }
+  return null;
 }
 
 function readDropRef(interaction) {
@@ -39,7 +256,18 @@ function readDropRef(interaction) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-function resolveModDrop(store, { guildId, channelId, dropRef } = {}) {
+function findOpenDropInChannel(store, guildId, channelId) {
+  const open = store.listDrops({ guildId, channelId, status: "open" });
+  if (open.length === 1) return open[0];
+  if (open.length > 1) {
+    throw new DropValidationError(
+      "Multiple open drops in this channel. Pass the drop option to choose one."
+    );
+  }
+  return null;
+}
+
+function resolveModDrop(store, { guildId, channelId, defaultChannelId, dropRef } = {}) {
   if (!store || typeof store.listDrops !== "function") {
     throw new DropValidationError("Drop storage is not available.");
   }
@@ -63,21 +291,26 @@ function resolveModDrop(store, { guildId, channelId, dropRef } = {}) {
     throw new DropValidationError("That drop could not be found.");
   }
 
-  const open = store.listDrops({ guildId, channelId, status: "open" });
-  if (open.length === 1) return open[0];
-  if (open.length > 1) {
-    throw new DropValidationError(
-      "Multiple open drops in this channel. Pass the drop option to choose one."
-    );
+  const openInCurrent = findOpenDropInChannel(store, guildId, channelId);
+  if (openInCurrent) return openInCurrent;
+
+  const hasFallbackChannel = Boolean(defaultChannelId && defaultChannelId !== channelId);
+  if (hasFallbackChannel) {
+    const openInDefault = findOpenDropInChannel(store, guildId, defaultChannelId);
+    if (openInDefault) return openInDefault;
   }
 
-  const latest = store.listDrops({ guildId, channelId })[0];
-  if (!latest) {
-    throw new DropValidationError(
-      "No drop found in this channel. Create one with /drop create or pass the drop option."
-    );
+  const latestInCurrent = store.listDrops({ guildId, channelId })[0];
+  if (latestInCurrent) return latestInCurrent;
+
+  if (hasFallbackChannel) {
+    const latestInDefault = store.listDrops({ guildId, channelId: defaultChannelId })[0];
+    if (latestInDefault) return latestInDefault;
   }
-  return latest;
+
+  throw new DropValidationError(
+    "No drop found in this channel. Create one with /drop create or pass the drop option."
+  );
 }
 
 function rosterSections(signups = []) {
@@ -262,14 +495,20 @@ export {
   csvFilename,
   dropAutocompleteChoices,
   escapeCsvField,
+  formatDropManageDenied,
   formatModListDescription,
   formatPickupLabel,
   formatPickupReply,
   formatRemoveReply,
   hasDropManagePermission,
+  parseChannelSetting,
   parsePickupButtonCustomId,
+  parseRoleSetting,
   pickupButtonCustomId,
   readDropRef,
+  resolveCachedDropChannelId,
+  resolveConfiguredDropChannel,
+  resolveDropSettings,
   resolveModDrop,
   rosterSections,
 };

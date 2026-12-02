@@ -2,6 +2,7 @@ const DEFAULT_SETTINGS = {
   modRole: "Moderator",
   adminRole: "Administrator",
   systemNotice: "true",
+  dropChannel: "",
 };
 
 const SETTINGS_KEYS = Object.keys(DEFAULT_SETTINGS);
