@@ -257,6 +257,7 @@ async function createSession(base = {}, sharedResults = []) {
     const beforeLogLen = sessionLogged.length;
     const beforeMsgCount = messages.size;
     const replies = [];
+    const modals = [];
     const autocomplete = [];
     let deferred = 0;
 
@@ -284,7 +285,13 @@ async function createSession(base = {}, sharedResults = []) {
       isAutocomplete: () => kind === "autocomplete",
       isAnySelectMenu: () => kind === "selectMenu",
       isStringSelectMenu: () => kind === "selectMenu",
-      isModalSubmit: () => false,
+      isModalSubmit: () => kind === "modal",
+      async showModal(modal) {
+        interaction.replied = true;
+        const json = typeof modal?.toJSON === "function" ? modal.toJSON() : modal;
+        modals.push({ customId: json?.custom_id, title: json?.title });
+        return modal;
+      },
       async deferReply(opts) {
         interaction.deferred = true;
         deferred += 1;
@@ -325,6 +332,7 @@ async function createSession(base = {}, sharedResults = []) {
       denied: Boolean(routeResult.denied),
       deferred,
       replies,
+      modals,
       posts: newMessages,
       autocomplete,
       logged: sessionLogged.slice(beforeLogLen),
@@ -376,6 +384,25 @@ async function createSession(base = {}, sharedResults = []) {
           customId,
           values: options.values || [],
           message: targetMsg,
+        },
+      });
+    },
+    modal(customId, options = {}) {
+      const textValues = options.fields || {};
+      const uploadedFiles = options.uploadedFiles || {};
+      return dispatch("modal", `modal ${customId}`, {
+        actor: options.actor,
+        userId: options.userId,
+        extra: {
+          customId,
+          fields: {
+            getTextInputValue(name) {
+              return textValues[name] ?? "";
+            },
+            getUploadedFiles(name) {
+              return uploadedFiles[name] ?? null;
+            },
+          },
         },
       });
     },

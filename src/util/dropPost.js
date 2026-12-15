@@ -5,6 +5,7 @@ import {
   EmbedBuilder,
   StringSelectMenuBuilder,
 } from "discord.js";
+import path from "node:path";
 import {
   DropValidationError,
   MAX_PER_PERSON_LIMIT,
@@ -15,6 +16,7 @@ import {
   optionalTimestamp,
   requiredText,
 } from "../db/drops.js";
+import { buildDropImageAttachment } from "./dropImages.js";
 import {
   DEFAULT_TIME_ZONE,
   instantToIso,
@@ -108,20 +110,83 @@ function parseDropCreateInput(input = {}, options = {}) {
   });
 }
 
+function parseDropCreatePrefill(input = {}, options = {}) {
+  return withCreateValidation(() => {
+    const timeZone = options.timeZone ?? DEFAULT_TIME_ZONE;
+    const rawMax = input.maxPerPerson ?? input.max_per_person;
+    const bottleName = optionalText(input.bottle, "bottle");
+    const description = optionalText(input.description, "description");
+    const price = optionalText(input.price, "price");
+    const location = optionalText(input.store, "store");
+    const bottleLimit = optionalBottleLimit(input.limit, "limit");
+    const maxPerPerson =
+      rawMax == null || rawMax === ""
+        ? null
+        : optionalMaxPerPerson(rawMax, "max_per_person");
+    const closeTime = parseCloseTime(input.closeTime, timeZone);
+
+    if (bottleName && bottleName.length > 100) {
+      throw new DropCreateValidationError("bottle must be 100 characters or fewer");
+    }
+    if (description && description.length > 600) {
+      throw new DropCreateValidationError("description must be 600 characters or fewer");
+    }
+    if (price && price.length > 40) {
+      throw new DropCreateValidationError("price must be 40 characters or fewer");
+    }
+    if (location && location.length > 100) {
+      throw new DropCreateValidationError("pickup location must be 100 characters or fewer");
+    }
+    if (bottleLimit != null && bottleLimit > 1000) {
+      throw new DropCreateValidationError("limit must be between 1 and 1000");
+    }
+
+    return {
+      bottleName,
+      description,
+      price,
+      location,
+      bottleLimit,
+      maxPerPerson,
+      closeTime,
+    };
+  });
+}
+
 function readCreateOptions(interaction) {
   const options = interaction?.options;
   if (!options) {
-    throw new DropCreateValidationError("bottle is required");
+    return {
+      bottle: null,
+      price: null,
+      store: null,
+      limit: null,
+      maxPerPerson: null,
+      closeTime: null,
+      description: null,
+    };
   }
   return {
-    bottle: options.getString?.("bottle"),
-    price: options.getString?.("price"),
-    store: options.getString?.("store"),
-    limit: options.getInteger?.("limit"),
-    maxPerPerson: options.getInteger?.("max_per_person"),
-    closeTime: options.getString?.("close_time"),
-    description: options.getString?.("description"),
+    bottle: options.getString?.("bottle") ?? null,
+    price: options.getString?.("price") ?? null,
+    store: options.getString?.("store") ?? null,
+    limit: options.getInteger?.("limit") ?? null,
+    maxPerPerson: options.getInteger?.("max_per_person") ?? null,
+    closeTime: options.getString?.("close_time") ?? null,
+    description: options.getString?.("description") ?? null,
   };
+}
+
+function hasAnyCreateOption(raw = {}) {
+  return Boolean(
+    raw.bottle != null ||
+      raw.price != null ||
+      raw.store != null ||
+      raw.limit != null ||
+      raw.maxPerPerson != null ||
+      raw.closeTime != null ||
+      raw.description != null
+  );
 }
 
 function signupCountsForDrop(store, drop) {
@@ -444,12 +509,19 @@ function buildDropEmbed(drop, counts = {}, { signups } = {}) {
     fields.push({ name: "Price", value: drop.price, inline: true });
   }
   if (drop.location) {
-    fields.push({ name: "Store", value: drop.location, inline: true });
+    fields.push({ name: "Pickup location", value: drop.location, inline: true });
   }
   if (signupCounts.bottleLimit != null) {
     fields.push({
       name: "Limit",
       value: String(signupCounts.bottleLimit),
+      inline: true,
+    });
+  }
+  if (maxPerPerson != null) {
+    fields.push({
+      name: "Max per person",
+      value: String(maxPerPerson),
       inline: true,
     });
   }
@@ -473,6 +545,12 @@ function buildDropEmbed(drop, counts = {}, { signups } = {}) {
     });
   }
   embed.addFields(fields);
+
+  const imageName =
+    drop.imageName || (drop.imagePath ? path.basename(drop.imagePath) : null);
+  if (imageName) {
+    embed.setImage(`attachment://${imageName}`);
+  }
   return embed;
 }
 
@@ -480,17 +558,36 @@ function isDropOpen(drop) {
   return !drop?.status || drop.status === "open";
 }
 
-function buildDropMessage(drop, counts, { signups } = {}) {
-  return {
-    embeds: [buildDropEmbed(drop, counts, { signups })],
+function buildDropMessage(
+  drop,
+  counts,
+  { signups, dataDir = null, includeImage = false, replaceAttachments = false } = {}
+) {
+  const attachment =
+    includeImage && dataDir && drop?.imagePath
+      ? buildDropImageAttachment(dataDir, drop)
+      : null;
+  const effectiveDrop =
+    attachment && !drop.imageName
+      ? { ...drop, imageName: attachment.name }
+      : drop;
+  const payload = {
+    embeds: [buildDropEmbed(effectiveDrop, counts, { signups })],
     components: buildDropComponents(drop.id, {
       disabled: !isDropOpen(drop),
       maxPerPerson: drop.maxPerPerson ?? null,
     }),
   };
+  if (attachment) {
+    payload.files = [attachment];
+  }
+  if (replaceAttachments) {
+    payload.attachments = [];
+  }
+  return payload;
 }
 
-function buildStoredDropMessage(store, drop) {
+function buildStoredDropMessage(store, drop, options = {}) {
   const resolved =
     drop?.id && typeof store?.getDrop === "function" ? store.getDrop(drop.id) || drop : drop;
   const signups = typeof store?.listSignups === "function" ? store.listSignups(resolved.id) : [];
@@ -510,7 +607,12 @@ function buildStoredDropMessage(store, drop) {
           }
         : {}),
     },
-    { signups }
+    {
+      signups,
+      dataDir: options.dataDir ?? store?.dataDir ?? null,
+      includeImage: Boolean(options.includeImage),
+      replaceAttachments: Boolean(options.replaceAttachments),
+    }
   );
 }
 
@@ -540,7 +642,9 @@ export {
   PICK_SELECT_PREFIX,
   DropCreateValidationError,
   parseDropCreateInput,
+  parseDropCreatePrefill,
   readCreateOptions,
+  hasAnyCreateOption,
   parseCloseTime,
   countSignups,
   signupCountsForDrop,

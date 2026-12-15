@@ -7,6 +7,7 @@ import {
 import SlashCommand from "../../base/SlashCommand.js";
 import {
   DropAlreadySettledError,
+  DropLimitBelowHeldError,
   DropNotFoundError,
   DropNotOpenError,
   DropValidationError,
@@ -14,6 +15,13 @@ import {
   QuantityExceedsMaxError,
   SignupNotFoundError,
 } from "../../db/drops.js";
+import {
+  DropImageError,
+  deleteStoredImage,
+  finalizeDraftImageForDrop,
+  saveDraftImageFromSource,
+  saveDropImageFromSource,
+} from "../../util/dropImages.js";
 import {
   buildModListPayload,
   buildSignupCsv,
@@ -44,8 +52,9 @@ import {
   formatDropSettleReply,
   formatJoinReply,
   formatMemberStatusPrompt,
+  hasAnyCreateOption,
   isDropOpen,
-  parseDropCreateInput,
+  parseDropCreatePrefill,
   parseInButtonCustomId,
   parseOutButtonCustomId,
   parseOutCancelCustomId,
@@ -53,7 +62,28 @@ import {
   parsePickSelectCustomId,
   parseQtyButtonCustomId,
   readCreateOptions,
+  signupCountsForDrop,
 } from "../../util/dropPost.js";
+import {
+  buildEditDropPayload,
+  buildResumePromptPayload,
+  buildStepModal,
+  buildWizardStepPayload,
+  extractPictureModalSource,
+  firstMissingStep,
+  isDraftPublishable,
+  missingDraftFields,
+  nextWizardStepAfter,
+  parseBasicsModal,
+  parseCountsModal,
+  parseEditButtonCustomId,
+  parseEditModalCustomId,
+  parsePickupModal,
+  parseWizardButtonCustomId,
+  parseWizardModalCustomId,
+  parseWizardSelectCustomId,
+  previousWizardStep,
+} from "../../util/dropWizard.js";
 import { resolveTimeZone } from "../../util/timeZone.js";
 
 function addDropOption(subcommand) {
@@ -101,10 +131,19 @@ function dropCommandErrorMessage(error, action) {
   if (error instanceof DropAlreadySettledError) {
     return formatDropSettleReply(action, error.dropStatus);
   }
-  if (error instanceof DropValidationError || error instanceof DropNotFoundError) {
+  if (
+    error instanceof DropLimitBelowHeldError ||
+    error instanceof DropValidationError ||
+    error instanceof DropNotFoundError
+  ) {
     return error.message;
   }
   return null;
+}
+
+function dropPostLink(guildId, channelId, messageId) {
+  if (!guildId || !channelId || !messageId) return null;
+  return `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
 }
 
 async function tryReplyPrivately(interaction, content, logger) {
@@ -153,7 +192,7 @@ class Drop extends SlashCommand {
     super(client, {
       name: DROP_COMMAND_NAME,
       description: "Create and manage bottle drops",
-      usage: "/drop create | close | cancel | list | remove | pickup | export",
+      usage: "/drop create | edit | close | cancel | list | remove | pickup | export",
       enabled: true,
       permLevel: "User",
     });
@@ -164,12 +203,12 @@ class Drop extends SlashCommand {
       .addSubcommand((subcommand) =>
         subcommand
           .setName("create")
-          .setDescription("Post a new bottle drop with an In button")
+          .setDescription("Open the drop setup wizard (optional fields pre-fill it)")
           .addStringOption((option) =>
             option
               .setName("bottle")
-              .setDescription("Bottle name")
-              .setRequired(true)
+              .setDescription("Bottle name (optional pre-fill)")
+              .setRequired(false)
               .setMaxLength(100)
           )
           .addStringOption((option) =>
@@ -182,14 +221,14 @@ class Drop extends SlashCommand {
           .addStringOption((option) =>
             option
               .setName("store")
-              .setDescription("Store or pickup location")
+              .setDescription("Pickup location")
               .setRequired(false)
               .setMaxLength(100)
           )
           .addIntegerOption((option) =>
             option
               .setName("limit")
-              .setDescription("Bottle limit (omit for unlimited)")
+              .setDescription("Total bottle count (1-1000)")
               .setRequired(false)
               .setMinValue(1)
               .setMaxValue(1000)
@@ -212,10 +251,15 @@ class Drop extends SlashCommand {
           .addStringOption((option) =>
             option
               .setName("description")
-              .setDescription("Optional tasting notes")
+              .setDescription("Tasting notes or drop description")
               .setRequired(false)
               .setMaxLength(600)
           )
+      )
+      .addSubcommand((subcommand) =>
+        addDropOption(
+          subcommand.setName("edit").setDescription("Edit an open drop (mods only)")
+        )
       )
       .addSubcommand((subcommand) =>
         addDropOption(
@@ -295,6 +339,9 @@ class Drop extends SlashCommand {
     if (subcommand === "create") {
       return this.executeCreate(interaction);
     }
+    if (subcommand === "edit") {
+      return this.executeEdit(interaction);
+    }
     if (subcommand === "close") {
       return this.executeClose(interaction);
     }
@@ -320,135 +367,127 @@ class Drop extends SlashCommand {
     });
   }
 
+  purgeExpiredDraftImages(store) {
+    if (typeof store?.purgeExpiredDrafts !== "function") return;
+    const expired = store.purgeExpiredDrafts();
+    for (const draft of expired) {
+      if (draft?.imagePath) {
+        deleteStoredImage(store.dataDir, draft.imagePath);
+      }
+    }
+  }
+
+  async openStepOrShowWizard(interaction, mode, step, id, values, fallbackPayload) {
+    if (typeof interaction?.showModal === "function") {
+      await interaction.showModal(buildStepModal(mode, step, id, values));
+      return;
+    }
+    await replyPrivately(interaction, null, fallbackPayload);
+  }
+
   async executeCreate(interaction) {
     if (await this.denyUnlessDropManager(interaction)) {
       return;
     }
 
-    let fields;
-    try {
-      fields = parseDropCreateInput(readCreateOptions(interaction), {
-        timeZone: this.botTimeZone(),
-      });
-    } catch (error) {
-      if (error instanceof DropCreateValidationError) {
-        await interaction.reply({
-          content: error.message,
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-      throw error;
-    }
-
     const store = this.client?.drops;
-    if (!store || typeof store.createDrop !== "function") {
-      await interaction.reply({
-        content: "Drop storage is not available.",
-        flags: MessageFlags.Ephemeral,
-      });
+    if (!store || typeof store.saveDraft !== "function") {
+      await replyPrivately(interaction, "Drop storage is not available.");
       return;
     }
 
     if (!interaction.user?.id) {
-      await interaction.reply({
-        content: "Could not determine who created this drop.",
-        flags: MessageFlags.Ephemeral,
-      });
+      await replyPrivately(interaction, "Could not determine who created this drop.");
       return;
     }
 
-    const settings = this.resolveGuildSettings(interaction);
-    const target = await resolveConfiguredDropChannel(
-      this.client,
-      interaction,
-      settings?.dropChannel
-    );
-    if (target.configured && !target.channel) {
-      await replyPrivately(
-        interaction,
-        `Could not find the configured drop channel (\`${target.raw}\`). Check \`/settings get key:dropChannel\` or reset it with \`/settings reset key:dropChannel\`.`
-      );
-      return;
+    this.purgeExpiredDraftImages(store);
+
+    const rawOptions = readCreateOptions(interaction);
+    const hasOptions = hasAnyCreateOption(rawOptions);
+    let prefilled = {};
+    if (hasOptions) {
+      try {
+        prefilled = parseDropCreatePrefill(rawOptions, {
+          timeZone: this.botTimeZone(),
+        });
+      } catch (error) {
+        if (error instanceof DropCreateValidationError) {
+          await replyPrivately(interaction, error.message);
+          return;
+        }
+        throw error;
+      }
     }
 
-    const targetChannelId = target.channelId || interaction.channelId;
-    const postedElsewhere = Boolean(targetChannelId && targetChannelId !== interaction.channelId);
+    const existingDraft = store.getActiveDraft(interaction.guildId, interaction.user.id);
+    if (existingDraft) {
+      await replyPrivately(interaction, null, buildResumePromptPayload(existingDraft));
+      return existingDraft;
+    }
 
-    const draft = {
-      id: randomUUID(),
+    const fields = hasOptions
+      ? {
+          bottleName: prefilled.bottleName,
+          description: prefilled.description,
+          price: prefilled.price,
+          location: prefilled.location,
+          bottleLimit: prefilled.bottleLimit,
+          maxPerPerson: prefilled.maxPerPerson ?? 1,
+          closeTime: prefilled.closeTime,
+        }
+      : {};
+
+    const initialStep = hasOptions
+      ? firstMissingStep({ fields, imagePath: null }, { pictureFirst: true })
+      : "basics";
+
+    const draft = store.saveDraft({
       guildId: interaction.guildId,
-      channelId: targetChannelId,
-      createdBy: interaction.user.id,
-      status: "open",
-      ...fields,
-    };
-    const payload = buildDropMessage(draft, {
-      allocated: 0,
-      waitlisted: 0,
-      allocatedBottles: 0,
-      bottleLimit: draft.bottleLimit,
-      maxPerPerson: draft.maxPerPerson,
+      modId: interaction.user.id,
+      step: initialStep,
+      fields,
+      imagePath: null,
     });
 
-    let posted;
-    let via;
-    try {
-      ({ posted, via } = await postDropMessage(interaction, payload, target.channel));
-    } catch (error) {
-      this.client?.logger?.error(error, "drop create");
-      try {
-        await deletePostedMessage(interaction, posted);
-      } catch (cleanupError) {
-        this.client?.logger?.error(cleanupError, "drop create cleanup");
-      }
-      await tryReplyPrivately(interaction, "Could not post the drop.", this.client?.logger);
+    await this.openStepOrShowWizard(
+      interaction,
+      "wiz",
+      initialStep,
+      draft.id,
+      draft.fields,
+      buildWizardStepPayload(draft, { dataDir: store.dataDir })
+    );
+    return draft;
+  }
+
+  async executeEdit(interaction) {
+    if (await this.denyUnlessDropManager(interaction)) {
       return;
     }
 
     try {
-      const drop = store.createDrop({
-        ...draft,
-        messageId: posted.id,
-      });
-      let scheduled;
-      if (typeof this.client?.dropCloser?.schedule === "function") {
-        scheduled = await this.client.dropCloser.schedule(drop);
+      const store = this.requireDropStore();
+      const drop = this.resolveCommandDrop(interaction);
+      if (!isDropOpen(drop)) {
+        await replyPrivately(interaction, "Closed or canceled drops cannot be edited.");
+        return;
       }
-      const current = store.getDrop(drop.id) || drop;
-      if (!isDropOpen(current)) {
-        let postedOk = scheduled?.postUpdated === true;
-        if (!postedOk) {
-          postedOk = await this.ensureCreatedDropSettled(posted, current);
-        }
-        const ack = postedOk
-          ? postedElsewhere
-            ? `Drop posted in <#${targetChannelId}> and closed (the close time was already past).`
-            : "Drop posted and closed (the close time was already past)."
-          : "The drop closed because the close time was already past, but the public post could not be updated. Try /drop close.";
-        if (via === "send" || !postedOk) {
-          await tryReplyPrivately(interaction, ack, this.client?.logger);
-        }
-        return current;
-      }
-      if (via === "send") {
-        const ack = postedElsewhere ? `Drop posted in <#${targetChannelId}>.` : "Drop posted.";
-        await tryReplyPrivately(interaction, ack, this.client?.logger);
-      }
-      return current;
+      const signups = store.listSignups(drop.id);
+      const counts = signupCountsForDrop(store, drop);
+      await replyPrivately(
+        interaction,
+        null,
+        buildEditDropPayload(drop, counts, { signups, dataDir: store.dataDir })
+      );
+      return drop;
     } catch (error) {
-      this.client?.logger?.error(error, "drop create");
-      try {
-        await deletePostedMessage(interaction, posted);
-      } catch (cleanupError) {
-        this.client?.logger?.error(cleanupError, "drop create cleanup");
+      const message = dropCommandErrorMessage(error);
+      if (message) {
+        await replyPrivately(interaction, message);
+        return;
       }
-
-      const message =
-        error instanceof DropValidationError || error instanceof DropCreateValidationError
-          ? error.message
-          : "Could not save the drop. The post was removed.";
-      await tryReplyPrivately(interaction, message, this.client?.logger);
+      throw error;
     }
   }
 
@@ -747,7 +786,7 @@ class Drop extends SlashCommand {
     }
   }
 
-  async updatePostedDrop(interaction, drop) {
+  async updatePostedDrop(interaction, drop, options = {}) {
     const store = this.client?.drops;
     const editPayload = async (target, payload) => {
       if (
@@ -773,7 +812,7 @@ class Drop extends SlashCommand {
     try {
       const current =
         drop?.id && typeof store?.getDrop === "function" ? store.getDrop(drop.id) || drop : drop;
-      const payload = buildStoredDropMessage(store, current);
+      const payload = buildStoredDropMessage(store, current, options);
       const edited = await editPayload(current, payload);
       if (!edited) {
         this.client?.logger?.error(
@@ -1012,7 +1051,595 @@ class Drop extends SlashCommand {
     await replyPrivately(interaction, "Kept your spot in this drop.");
   }
 
+  loadOwnedDraft(store, draftId, interaction) {
+    const draft = store.getDraft(draftId);
+    if (!draft) {
+      return {
+        ok: false,
+        message: "This drop draft has expired or is no longer active. Run /drop create to start a new one.",
+      };
+    }
+    if (draft.guildId !== interaction.guildId || draft.modId !== interaction.user?.id) {
+      return {
+        ok: false,
+        message: "Only the mod who started this draft can continue it.",
+      };
+    }
+    return { ok: true, draft };
+  }
+
+  async respondWizardView(interaction, payload) {
+    if (
+      typeof interaction?.update === "function" &&
+      !interaction.deferred &&
+      !interaction.replied
+    ) {
+      await interaction.update(payload);
+      return;
+    }
+    await replyPrivately(interaction, null, payload);
+  }
+
+  async handleWizardButton(interaction, parsed) {
+    if (await this.denyUnlessDropManager(interaction)) {
+      return;
+    }
+
+    const store = this.client?.drops;
+    if (!store || typeof store.getDraft !== "function") {
+      await replyPrivately(interaction, "Drop storage is not available.");
+      return;
+    }
+
+    this.purgeExpiredDraftImages(store);
+
+    const { action, step, draftId } = parsed;
+    const owned = this.loadOwnedDraft(store, draftId, interaction);
+    if (!owned.ok) {
+      await replyPrivately(interaction, owned.message);
+      return;
+    }
+    const { draft } = owned;
+
+    if (action === "resume") {
+      await this.respondWizardView(
+        interaction,
+        buildWizardStepPayload(draft, { dataDir: store.dataDir })
+      );
+      return draft;
+    }
+
+    if (action === "restart") {
+      const deleted = store.deleteDraft(draft.id);
+      if (deleted?.imagePath) {
+        deleteStoredImage(store.dataDir, deleted.imagePath);
+      }
+      const fresh = store.saveDraft({
+        guildId: interaction.guildId,
+        modId: interaction.user.id,
+        step: "basics",
+        fields: {},
+        imagePath: null,
+      });
+      await this.openStepOrShowWizard(
+        interaction,
+        "wiz",
+        "basics",
+        fresh.id,
+        fresh.fields,
+        buildWizardStepPayload(fresh, { dataDir: store.dataDir })
+      );
+      return fresh;
+    }
+
+    if (action === "open") {
+      await this.openStepOrShowWizard(
+        interaction,
+        "wiz",
+        step,
+        draft.id,
+        draft.fields,
+        buildWizardStepPayload(draft, { dataDir: store.dataDir })
+      );
+      return draft;
+    }
+
+    if (action === "back") {
+      const prevStep = previousWizardStep(draft.step);
+      const updated = store.updateDraft(draft.id, { step: prevStep });
+      await this.respondWizardView(
+        interaction,
+        buildWizardStepPayload(updated, { dataDir: store.dataDir })
+      );
+      return updated;
+    }
+
+    if (action === "cancel") {
+      const deleted = store.deleteDraft(draft.id);
+      if (deleted?.imagePath) {
+        deleteStoredImage(store.dataDir, deleted.imagePath);
+      }
+      await this.respondWizardView(interaction, {
+        content: "Drop setup canceled.",
+        embeds: [],
+        components: [],
+      });
+      return deleted;
+    }
+
+    if (action === "publish") {
+      return this.handleWizardPublish(interaction, draft);
+    }
+  }
+
+  async handleWizardPublish(interaction, draft) {
+    const store = this.client?.drops;
+    await deferPrivately(interaction);
+
+    if (!isDraftPublishable(draft)) {
+      const missing = missingDraftFields(draft);
+      await replyPrivately(
+        interaction,
+        null,
+        buildWizardStepPayload(draft, {
+          dataDir: store.dataDir,
+          error: `Complete all required fields before publishing: ${missing.join(", ")}.`,
+        })
+      );
+      return;
+    }
+
+    const settings = this.resolveGuildSettings(interaction);
+    const target = await resolveConfiguredDropChannel(
+      this.client,
+      interaction,
+      settings?.dropChannel
+    );
+    if (target.configured && !target.channel) {
+      await replyPrivately(
+        interaction,
+        `Could not find the configured drop channel (\`${target.raw}\`). Check \`/settings get key:dropChannel\` or reset it with \`/settings reset key:dropChannel\`.`
+      );
+      return;
+    }
+
+    const claim = store.claimDraftForPublish(draft.id, {
+      guildId: interaction.guildId,
+      modId: interaction.user.id,
+    });
+    if (!claim.claimed) {
+      if (claim.reason === "expired" && claim.draft?.imagePath) {
+        deleteStoredImage(store.dataDir, claim.draft.imagePath);
+      }
+      const message =
+        claim.reason === "already_publishing"
+          ? "This drop is already being published."
+          : claim.reason === "not_owner"
+            ? "Only the mod who started this draft can publish it."
+            : "This draft was already published or canceled.";
+      await replyPrivately(interaction, message);
+      return;
+    }
+
+    const claimedDraft = claim.draft;
+    const dropId = randomUUID();
+    const targetChannelId = target.channelId || interaction.channelId;
+
+    let finalizedImage;
+    try {
+      finalizedImage = finalizeDraftImageForDrop(
+        store.dataDir,
+        claimedDraft.imagePath,
+        dropId
+      );
+    } catch (error) {
+      store.releaseDraftPublishClaim(draft.id, claim.previousStep);
+      const message =
+        error instanceof DropImageError
+          ? error.message
+          : "Could not save the drop picture. Your draft was kept so you can retry.";
+      await replyPrivately(
+        interaction,
+        null,
+        buildWizardStepPayload(store.getDraft(draft.id) || claimedDraft, {
+          dataDir: store.dataDir,
+          error: message,
+        })
+      );
+      return;
+    }
+
+    const dropDraft = {
+      id: dropId,
+      guildId: interaction.guildId,
+      channelId: targetChannelId,
+      createdBy: interaction.user.id,
+      status: "open",
+      bottleName: claimedDraft.fields.bottleName,
+      description: claimedDraft.fields.description,
+      price: claimedDraft.fields.price ?? null,
+      location: claimedDraft.fields.location,
+      bottleLimit: claimedDraft.fields.bottleLimit,
+      maxPerPerson: claimedDraft.fields.maxPerPerson ?? 1,
+      closeTime: claimedDraft.fields.closeTime ?? null,
+      imagePath: finalizedImage.imagePath,
+      imageName: finalizedImage.imageName,
+    };
+
+    const payload = buildDropMessage(
+      dropDraft,
+      {
+        allocated: 0,
+        waitlisted: 0,
+        allocatedBottles: 0,
+        bottleLimit: dropDraft.bottleLimit,
+        maxPerPerson: dropDraft.maxPerPerson,
+      },
+      { dataDir: store.dataDir, includeImage: true }
+    );
+
+    let posted;
+    try {
+      ({ posted } = await postDropMessage(interaction, payload, target.channel));
+    } catch (error) {
+      this.client?.logger?.error(error, "drop publish");
+      deleteStoredImage(store.dataDir, finalizedImage.imagePath);
+      store.releaseDraftPublishClaim(draft.id, claim.previousStep);
+      try {
+        await deletePostedMessage(interaction, posted);
+      } catch (cleanupError) {
+        this.client?.logger?.error(cleanupError, "drop publish cleanup");
+      }
+      await tryReplyPrivately(
+        interaction,
+        "Could not post the drop. Your draft was kept so you can retry Publish.",
+        this.client?.logger
+      );
+      return;
+    }
+
+    try {
+      const { drop } = store.finalizePublishedDraft(draft.id, {
+        ...dropDraft,
+        messageId: posted.id,
+      });
+      if (claimedDraft.imagePath && claimedDraft.imagePath !== finalizedImage.imagePath) {
+        deleteStoredImage(store.dataDir, claimedDraft.imagePath);
+      }
+
+      let scheduled;
+      if (typeof this.client?.dropCloser?.schedule === "function") {
+        scheduled = await this.client.dropCloser.schedule(drop);
+      }
+      const current = store.getDrop(drop.id) || drop;
+      const link = dropPostLink(interaction.guildId, targetChannelId, posted.id);
+      const linkSuffix = link ? ` ${link}` : "";
+
+      if (!isDropOpen(current)) {
+        let postedOk = scheduled?.postUpdated === true;
+        if (!postedOk) {
+          postedOk = await this.ensureCreatedDropSettled(posted, current);
+        }
+        const ack = postedOk
+          ? `Drop posted in <#${targetChannelId}> and closed (the close time was already past).${linkSuffix}`
+          : `The drop closed because the close time was already past, but the public post could not be updated. Try /drop close.${linkSuffix}`;
+        await tryReplyPrivately(interaction, ack, this.client?.logger);
+        return current;
+      }
+
+      await tryReplyPrivately(
+        interaction,
+        `Drop posted in <#${targetChannelId}>.${linkSuffix}`,
+        this.client?.logger
+      );
+      return current;
+    } catch (error) {
+      this.client?.logger?.error(error, "drop publish save");
+      deleteStoredImage(store.dataDir, finalizedImage.imagePath);
+      store.releaseDraftPublishClaim(draft.id, claim.previousStep);
+      try {
+        await deletePostedMessage(interaction, posted);
+      } catch (cleanupError) {
+        this.client?.logger?.error(cleanupError, "drop publish cleanup");
+      }
+      const message =
+        error instanceof DropValidationError || error instanceof DropCreateValidationError
+          ? error.message
+          : "Could not save the drop. The post was removed and your draft was kept.";
+      await tryReplyPrivately(interaction, message, this.client?.logger);
+    }
+  }
+
+  async handleEditButton(interaction, { step, dropId }) {
+    if (await this.denyUnlessDropManager(interaction)) {
+      return;
+    }
+
+    const store = this.client?.drops;
+    if (!store || typeof store.getDrop !== "function") {
+      await replyPrivately(interaction, "Drop storage is not available.");
+      return;
+    }
+
+    const drop = store.getDrop(dropId);
+    if (!drop) {
+      await replyPrivately(interaction, "That drop could not be found.");
+      return;
+    }
+    if (drop.guildId !== interaction.guildId) {
+      await replyPrivately(interaction, "That drop is not in this server.");
+      return;
+    }
+    if (!isDropOpen(drop)) {
+      await replyPrivately(interaction, "Closed or canceled drops cannot be edited.");
+      return;
+    }
+
+    await this.openStepOrShowWizard(
+      interaction,
+      "edit",
+      step,
+      drop.id,
+      drop,
+      buildEditDropPayload(drop, signupCountsForDrop(store, drop), {
+        signups: store.listSignups(drop.id),
+        dataDir: store.dataDir,
+      })
+    );
+    return drop;
+  }
+
+  async modal(interaction) {
+    const wizModal = parseWizardModalCustomId(interaction.customId);
+    if (wizModal) {
+      return this.handleWizardModal(interaction, wizModal);
+    }
+
+    const editModal = parseEditModalCustomId(interaction.customId);
+    if (editModal) {
+      return this.handleEditModal(interaction, editModal);
+    }
+
+    await replyPrivately(interaction, "Unknown drop modal.");
+  }
+
+  async handleWizardModal(interaction, { step, draftId }) {
+    if (await this.denyUnlessDropManager(interaction)) {
+      return;
+    }
+
+    const store = this.client?.drops;
+    if (!store || typeof store.getDraft !== "function") {
+      await replyPrivately(interaction, "Drop storage is not available.");
+      return;
+    }
+
+    if (step === "picture") {
+      await deferPrivately(interaction);
+    }
+
+    this.purgeExpiredDraftImages(store);
+
+    const owned = this.loadOwnedDraft(store, draftId, interaction);
+    if (!owned.ok) {
+      await replyPrivately(interaction, owned.message);
+      return;
+    }
+    const { draft } = owned;
+
+    try {
+      let nextFields = { ...draft.fields };
+      let nextImagePath = draft.imagePath;
+
+      if (step === "basics") {
+        const parsed = parseBasicsModal(interaction);
+        nextFields = { ...nextFields, ...parsed };
+      } else if (step === "picture") {
+        const source = extractPictureModalSource(interaction);
+        const saved = await saveDraftImageFromSource(store.dataDir, draft.id, {
+          ...source,
+          fetchImpl: this.client?.fetchImpl,
+        });
+        if (draft.imagePath && draft.imagePath !== saved.imagePath) {
+          deleteStoredImage(store.dataDir, draft.imagePath);
+        }
+        nextImagePath = saved.imagePath;
+        nextFields = { ...nextFields, imageName: saved.imageName };
+      } else if (step === "pickup") {
+        const parsed = parsePickupModal(interaction, { timeZone: this.botTimeZone() });
+        nextFields = { ...nextFields, ...parsed };
+      } else if (step === "counts") {
+        const parsed = parseCountsModal(interaction);
+        nextFields = { ...nextFields, ...parsed };
+      }
+
+      const candidate = { ...draft, fields: nextFields, imagePath: nextImagePath };
+      const nextStep = nextWizardStepAfter(step, candidate);
+      const updated = store.updateDraft(draft.id, {
+        step: nextStep,
+        fields: nextFields,
+        imagePath: nextImagePath,
+      });
+
+      await replyPrivately(
+        interaction,
+        null,
+        buildWizardStepPayload(updated, { dataDir: store.dataDir })
+      );
+      return updated;
+    } catch (error) {
+      if (
+        error instanceof DropCreateValidationError ||
+        error instanceof DropImageError ||
+        error instanceof DropValidationError
+      ) {
+        const current = store.getDraft(draft.id) || draft;
+        await replyPrivately(
+          interaction,
+          null,
+          buildWizardStepPayload(current, {
+            dataDir: store.dataDir,
+            error: error.message,
+          })
+        );
+        return;
+      }
+      throw error;
+    }
+  }
+
+  async handleEditModal(interaction, { step, dropId }) {
+    if (await this.denyUnlessDropManager(interaction)) {
+      return;
+    }
+
+    const store = this.client?.drops;
+    if (!store || typeof store.editDrop !== "function") {
+      await replyPrivately(interaction, "Drop storage is not available.");
+      return;
+    }
+
+    await deferPrivately(interaction);
+
+    const existing = store.getDrop(dropId);
+    if (!existing) {
+      await replyPrivately(interaction, "That drop could not be found.");
+      return;
+    }
+    if (existing.guildId !== interaction.guildId) {
+      await replyPrivately(interaction, "That drop is not in this server.");
+      return;
+    }
+    if (!isDropOpen(existing)) {
+      await replyPrivately(interaction, "Closed or canceled drops cannot be edited.");
+      return;
+    }
+
+    let newSavedImage = null;
+    try {
+      let patch = {};
+      if (step === "basics") {
+        patch = parseBasicsModal(interaction);
+      } else if (step === "picture") {
+        const source = extractPictureModalSource(interaction);
+        newSavedImage = await saveDropImageFromSource(store.dataDir, existing.id, {
+          ...source,
+          fetchImpl: this.client?.fetchImpl,
+        });
+        patch = {
+          imagePath: newSavedImage.imagePath,
+          imageName: newSavedImage.imageName,
+        };
+      } else if (step === "pickup") {
+        patch = parsePickupModal(interaction, { timeZone: this.botTimeZone() });
+      } else if (step === "counts") {
+        patch = parseCountsModal(interaction);
+      }
+
+      const result = store.editDrop(existing.id, patch, {
+        actorId: interaction.user?.id,
+      });
+
+      const pictureChanged = Boolean(newSavedImage);
+      const closeTimeChanged = result.previous.closeTime !== result.drop.closeTime;
+      if (closeTimeChanged) {
+        this.client?.dropCloser?.unschedule?.(result.drop.id);
+        if (result.drop.closeTime && typeof this.client?.dropCloser?.schedule === "function") {
+          await this.client.dropCloser.schedule(result.drop);
+        }
+      }
+
+      const current = store.getDrop(result.drop.id) || result.drop;
+      const postedOk = await this.updatePostedDrop(interaction, current, {
+        includeImage: pictureChanged,
+        replaceAttachments: pictureChanged,
+      });
+
+      if (
+        pictureChanged &&
+        result.previous.imagePath &&
+        result.previous.imagePath !== current.imagePath
+      ) {
+        deleteStoredImage(store.dataDir, result.previous.imagePath);
+      }
+
+      const notice = postedOk
+        ? "Drop updated."
+        : "Drop updated, but the public post could not be refreshed.";
+      await replyPrivately(
+        interaction,
+        null,
+        buildEditDropPayload(current, signupCountsForDrop(store, current), {
+          signups: store.listSignups(current.id),
+          dataDir: store.dataDir,
+          notice,
+        })
+      );
+      return result;
+    } catch (error) {
+      if (newSavedImage?.imagePath) {
+        deleteStoredImage(store.dataDir, newSavedImage.imagePath);
+      }
+      if (
+        error instanceof DropCreateValidationError ||
+        error instanceof DropImageError ||
+        error instanceof DropLimitBelowHeldError ||
+        error instanceof DropNotOpenError ||
+        error instanceof DropValidationError
+      ) {
+        const current = store.getDrop(existing.id) || existing;
+        if (!isDropOpen(current)) {
+          await replyPrivately(interaction, "Closed or canceled drops cannot be edited.");
+          return;
+        }
+        await replyPrivately(
+          interaction,
+          null,
+          buildEditDropPayload(current, signupCountsForDrop(store, current), {
+            signups: store.listSignups(current.id),
+            dataDir: store.dataDir,
+            error: error.message,
+          })
+        );
+        return;
+      }
+      throw error;
+    }
+  }
+
   async selectMenu(interaction) {
+    const wizDraftId = parseWizardSelectCustomId(interaction.customId);
+    if (wizDraftId) {
+      if (await this.denyUnlessDropManager(interaction)) {
+        return;
+      }
+      const store = this.client?.drops;
+      if (!store || typeof store.getDraft !== "function") {
+        await replyPrivately(interaction, "Drop storage is not available.");
+        return;
+      }
+      this.purgeExpiredDraftImages(store);
+      const owned = this.loadOwnedDraft(store, wizDraftId, interaction);
+      if (!owned.ok) {
+        await replyPrivately(interaction, owned.message);
+        return;
+      }
+      const step = interaction.values?.[0];
+      if (!["basics", "picture", "pickup", "counts"].includes(step)) {
+        await replyPrivately(interaction, "Unknown wizard step.");
+        return;
+      }
+      await this.openStepOrShowWizard(
+        interaction,
+        "wiz",
+        step,
+        owned.draft.id,
+        owned.draft.fields,
+        buildWizardStepPayload(owned.draft, { dataDir: store.dataDir })
+      );
+      return owned.draft;
+    }
+
     const dropId = parsePickSelectCustomId(interaction.customId);
     if (!dropId) {
       await replyPrivately(interaction, "Unknown drop action.");
@@ -1094,6 +1721,16 @@ class Drop extends SlashCommand {
   }
 
   async button(interaction) {
+    const wizButton = parseWizardButtonCustomId(interaction.customId);
+    if (wizButton) {
+      return this.handleWizardButton(interaction, wizButton);
+    }
+
+    const editButton = parseEditButtonCustomId(interaction.customId);
+    if (editButton) {
+      return this.handleEditButton(interaction, editButton);
+    }
+
     const pickup = parsePickupButtonCustomId(interaction.customId);
     if (pickup) {
       return this.handlePickupButton(interaction, pickup);

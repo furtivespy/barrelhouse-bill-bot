@@ -362,6 +362,7 @@ describe("/drop list, remove, pickup, export", () => {
     expect(json.default_member_permissions).toBeUndefined();
     expect(json.options.map((option) => option.name)).toEqual([
       "create",
+      "edit",
       "close",
       "cancel",
       "list",
@@ -403,7 +404,16 @@ describe("/drop list, remove, pickup, export", () => {
     const command = new Drop(dropClient(store));
     const replies = [];
 
-    for (const subcommand of ["create", "close", "cancel", "list", "remove", "pickup", "export"]) {
+    for (const subcommand of [
+      "create",
+      "edit",
+      "close",
+      "cancel",
+      "list",
+      "remove",
+      "pickup",
+      "export",
+    ]) {
       const interaction = commandInteraction({
         subcommand,
         values: {
