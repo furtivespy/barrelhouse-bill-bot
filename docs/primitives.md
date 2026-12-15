@@ -14,11 +14,11 @@ Per-server overrides (`modRole`, `adminRole`, `systemNotice`, `dropChannel`) mer
 
 ## Drops & sign-ups store
 
-Versioned SQLite store (`{dataDir}/drops.sqlite`) holding bottle drops, first-come allocations, waitlists, removals, pickup states, embed rendering, CSV export, and restart-safe auto-close timers.
+Versioned SQLite store (`{dataDir}/drops.sqlite`, schema v2) holding bottle drops (`max_per_person`), per-person quantity sign-ups (`requested_qty` / `held_qty`), breadth-first allocation & redistribution, `drop_events` audit log, removals, pickup states, embed rendering, CSV export, and restart-safe auto-close timers.
 
 - Code: `src/db/drops.js`, `src/util/dropPost.js`, `src/util/dropMod.js`, `src/util/dropCloser.js`, `src/util/timeZone.js`
 - ADRs: [0001](adr/0001-data-scope-changes-need-migration.md), [0002](adr/0002-pr-scope-and-approved-design.md)
-- Notes: `joinSignup` and `removeSignup` use SQLite transactions to prevent over-allocation or duplicate waitlist promotion under concurrent presses. `DropCloser` reschedules open timed drops on `clientReady` and stops all timers on shutdown.
+- Notes: `joinSignup`, `setSignupQuantity`, `dropOutSignup`, `removeSignup`, and `setDropStatus` run inside `BEGIN IMMEDIATE` transactions to prevent over-allocation or lost updates under concurrent presses. Legacy drops (`max_per_person` NULL) keep single-bottle behavior. `DropCloser` reschedules open timed drops on `clientReady` and stops all timers on shutdown.
 
 ## Slash commands & interaction router
 

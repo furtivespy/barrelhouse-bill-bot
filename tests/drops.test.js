@@ -48,13 +48,13 @@ describe("drop store schema", () => {
       const store = new DropStore({ dataDir });
       expect(store.db.query("PRAGMA user_version").get().user_version).toBe(SCHEMA_VERSION);
       expect(store.db.query("PRAGMA busy_timeout").get().timeout).toBe(BUSY_TIMEOUT_MS);
-      expect(SCHEMA_VERSION).toBe(1);
+      expect(SCHEMA_VERSION).toBe(2);
 
       const tables = store.db
         .query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all()
         .map((row) => row.name);
-      expect(tables).toEqual(expect.arrayContaining(["drops", "signups"]));
+      expect(tables).toEqual(expect.arrayContaining(["drops", "signups", "drop_events"]));
 
       const dropSql = tableSql(store.db, "drops");
       expect(dropSql).toMatch(/id TEXT PRIMARY KEY/);

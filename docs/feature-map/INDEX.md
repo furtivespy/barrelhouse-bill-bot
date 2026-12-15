@@ -8,7 +8,7 @@ Create and manage bottle drops
 
 - Source: `src/commands/slash/drop.js`
 - Permission: User
-- Tests: `tests/commands.test.js`, `tests/dropClose.test.js`, `tests/dropCreate.test.js`, `tests/dropJoin.test.js`, `tests/dropMod.test.js`, `tests/dropMvp.test.js`
+- Tests: `tests/commands.test.js`, `tests/dropClose.test.js`, `tests/dropCreate.test.js`, `tests/dropJoin.test.js`, `tests/dropMod.test.js`, `tests/dropMvp.test.js`, `tests/dropQuantity.test.js`
 - Subcommands: `create`, `close`, `cancel`, `list`, `remove`, `pickup`, `export`
 
 ## /ping

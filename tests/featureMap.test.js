@@ -36,9 +36,11 @@ describe("control-bill", () => {
     expect(drop.returned).toEqual({
       dropStatus: "closed",
       signups: [
-        { userId: "user-1", status: "allocated" },
-        { userId: "user-2", status: "waitlist" },
+        { userId: "user-1", status: "removed", requestedQty: 1, heldQty: 0 },
+        { userId: "user-2", status: "allocated", requestedQty: 3, heldQty: 2 },
+        { userId: "user-3", status: "allocated", requestedQty: 2, heldQty: 2 },
       ],
+      eventsCount: 7,
     });
     expect(drop.results.flatMap((r) => r.logged)).toEqual([]);
   });

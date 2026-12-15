@@ -20,6 +20,8 @@ const SIGNUP_CSV_HEADERS = Object.freeze([
   "position",
   "user_id",
   "status",
+  "requested_qty",
+  "held_qty",
   "pickup_status",
   "joined_at",
   "removed_by",
@@ -327,16 +329,39 @@ function formatPickupLabel(status) {
   return "pending";
 }
 
-function formatModListDescription(signups, bottleLimit) {
+function formatModQuantity(row) {
+  const requested = row.requestedQty ?? 1;
+  const held = row.heldQty ?? (row.status === "allocated" ? 1 : 0);
+  if (held !== requested) {
+    return `×${held} of ${requested}`;
+  }
+  return `×${held}`;
+}
+
+function formatModListDescription(signups, bottleLimit, { maxPerPerson = null } = {}) {
   const { allocated, waitlist } = rosterSections(signups);
-  const allocatedHeader =
-    bottleLimit == null
-      ? `**Allocated** (${allocated.length})`
-      : `**Allocated** (${allocated.length}/${bottleLimit})`;
-  const allocatedLines = allocated.map(
-    (row, index) => `${index + 1}. ${mention(row.userId)} — ${formatPickupLabel(row.pickupStatus)}`
-  );
-  const waitlistLines = waitlist.map((row, index) => `${index + 1}. ${mention(row.userId)}`);
+  const showQty = maxPerPerson != null;
+  let allocatedHeader;
+  if (showQty) {
+    const heldBottles = allocated.reduce((sum, row) => sum + (row.heldQty ?? 1), 0);
+    allocatedHeader =
+      bottleLimit == null
+        ? `**Allocated** (${heldBottles} bottles)`
+        : `**Allocated** (${heldBottles}/${bottleLimit} bottles)`;
+  } else {
+    allocatedHeader =
+      bottleLimit == null
+        ? `**Allocated** (${allocated.length})`
+        : `**Allocated** (${allocated.length}/${bottleLimit})`;
+  }
+  const allocatedLines = allocated.map((row, index) => {
+    const qtyPart = showQty ? ` ${formatModQuantity(row)}` : "";
+    return `${index + 1}. ${mention(row.userId)}${qtyPart} — ${formatPickupLabel(row.pickupStatus)}`;
+  });
+  const waitlistLines = waitlist.map((row, index) => {
+    const qtyPart = showQty ? ` ${formatModQuantity(row)}` : "";
+    return `${index + 1}. ${mention(row.userId)}${qtyPart}`;
+  });
 
   const parts = [
     allocatedHeader,
@@ -390,7 +415,11 @@ function buildModListPayload(drop, signups = []) {
   const embed = new EmbedBuilder()
     .setTitle(drop.bottleName)
     .setColor(DROP_EMBED_COLOR)
-    .setDescription(formatModListDescription(signups, drop.bottleLimit))
+    .setDescription(
+      formatModListDescription(signups, drop.bottleLimit, {
+        maxPerPerson: drop.maxPerPerson ?? null,
+      })
+    )
     .setFooter({
       text:
         allocated.length > MAX_PICKUP_BUTTON_USERS
@@ -418,12 +447,16 @@ function buildSignupCsv(signups = []) {
   const lines = [SIGNUP_CSV_HEADERS.join(",")];
   const append = (section, rows) => {
     for (const [index, row] of rows.entries()) {
+      const requested = row.requestedQty ?? 1;
+      const held = row.heldQty ?? (row.status === "allocated" ? 1 : 0);
       lines.push(
         [
           section,
           index + 1,
           row.userId,
           row.status,
+          requested,
+          held,
           row.pickupStatus,
           row.joinedAt ?? "",
           row.removedBy ?? "",
@@ -455,7 +488,21 @@ function formatRemoveReply(result) {
     return `${mention(result.signup.userId)} is already off the list.`;
   }
   let text = `Removed ${mention(result.signup.userId)} from the list.`;
-  if (result?.promoted) {
+  const redistributed = result?.redistributed;
+  if (Array.isArray(redistributed) && redistributed.length > 0) {
+    if (
+      redistributed.length === 1 &&
+      redistributed[0].before?.status === "waitlist" &&
+      redistributed[0].after?.status === "allocated"
+    ) {
+      text += ` ${mention(redistributed[0].userId)} moved up from the waitlist.`;
+    } else {
+      const summary = redistributed
+        .map((change) => `${mention(change.userId)} (now ×${change.after.heldQty})`)
+        .join(", ");
+      text += ` Freed bottles went to ${summary}.`;
+    }
+  } else if (result?.promoted) {
     text += ` ${mention(result.promoted.userId)} moved up from the waitlist.`;
   }
   return text;

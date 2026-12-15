@@ -3,11 +3,14 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  StringSelectMenuBuilder,
 } from "discord.js";
 import {
   DropValidationError,
+  MAX_PER_PERSON_LIMIT,
   countSignups,
   optionalBottleLimit,
+  optionalMaxPerPerson,
   optionalText,
   optionalTimestamp,
   requiredText,
@@ -21,6 +24,11 @@ import {
 
 const DROP_COMMAND_NAME = "drop";
 const IN_BUTTON_PREFIX = "drop:in:";
+const QTY_BUTTON_PREFIX = "drop:qty:";
+const OUT_BUTTON_PREFIX = "drop:out:";
+const OUT_CONFIRM_PREFIX = "drop:out-confirm:";
+const OUT_CANCEL_PREFIX = "drop:out-cancel:";
+const PICK_SELECT_PREFIX = "drop:pick:";
 const DROP_EMBED_COLOR = 0xc4a35a;
 const ALLOCATED_FIELD_LIMIT = 1024;
 const ALLOCATED_TRUNCATION = "\n… Use /drop list for the full list.";
@@ -83,12 +91,18 @@ function parseCloseTime(value, timeZone = DEFAULT_TIME_ZONE) {
 function parseDropCreateInput(input = {}, options = {}) {
   return withCreateValidation(() => {
     const timeZone = options.timeZone ?? DEFAULT_TIME_ZONE;
+    const rawMax = input.maxPerPerson ?? input.max_per_person;
+    const maxPerPerson =
+      rawMax == null || rawMax === ""
+        ? 1
+        : optionalMaxPerPerson(rawMax, "max_per_person");
     return {
       bottleName: requiredText(input.bottle, "bottle"),
       description: optionalText(input.description, "description"),
       price: optionalText(input.price, "price"),
       location: optionalText(input.store, "store"),
       bottleLimit: optionalBottleLimit(input.limit, "limit"),
+      maxPerPerson,
       closeTime: parseCloseTime(input.closeTime, timeZone),
     };
   });
@@ -104,6 +118,7 @@ function readCreateOptions(interaction) {
     price: options.getString?.("price"),
     store: options.getString?.("store"),
     limit: options.getInteger?.("limit"),
+    maxPerPerson: options.getInteger?.("max_per_person"),
     closeTime: options.getString?.("close_time"),
     description: options.getString?.("description"),
   };
@@ -111,26 +126,87 @@ function readCreateOptions(interaction) {
 
 function signupCountsForDrop(store, drop) {
   const signups = typeof store?.listSignups === "function" ? store.listSignups(drop.id) : [];
-  return {
-    ...countSignups(signups),
+  const counts = countSignups(signups);
+  const result = {
+    allocated: counts.allocated,
+    waitlisted: counts.waitlisted,
     bottleLimit: drop.bottleLimit ?? null,
   };
+  if (drop.maxPerPerson != null) {
+    result.maxPerPerson = drop.maxPerPerson;
+    result.allocatedBottles = counts.allocatedBottles;
+    result.requestedBottles = counts.requestedBottles;
+    result.waitingBottles = counts.waitingBottles;
+  }
+  return result;
 }
 
-function formatSignupCounts({ allocated = 0, waitlisted = 0, bottleLimit = null } = {}) {
+function formatSignupCounts({
+  allocated = 0,
+  waitlisted = 0,
+  bottleLimit = null,
+  maxPerPerson = null,
+  allocatedBottles,
+} = {}) {
+  if (maxPerPerson != null) {
+    const taken = allocatedBottles ?? allocated;
+    const bottlePart =
+      bottleLimit == null
+        ? `${taken} bottles taken`
+        : `${taken}/${bottleLimit} bottles taken`;
+    return `${bottlePart} · max ${maxPerPerson} per person · ${waitlisted} waiting`;
+  }
   const inPart =
     bottleLimit == null ? `${allocated} in` : `${allocated}/${bottleLimit} in`;
   return `${inPart}, ${waitlisted} waitlisted`;
 }
 
-function formatJoinReply({ signup, position } = {}) {
-  if (signup?.status === "allocated") {
-    return `You're in (#${position})`;
+function bottleWord(count) {
+  return count === 1 ? "bottle" : "bottles";
+}
+
+function formatJoinReply({ signup, position, drop } = {}) {
+  if (!signup || signup.status === "removed") {
+    return "You're not currently signed up for this drop.";
   }
-  if (signup?.status === "waitlist") {
-    return `Waitlisted (#${position})`;
+
+  const maxPerPerson = drop?.maxPerPerson ?? null;
+  const requested = signup.requestedQty ?? 1;
+  const held = signup.heldQty ?? (signup.status === "allocated" ? 1 : 0);
+
+  if (maxPerPerson == null || (maxPerPerson === 1 && requested === 1)) {
+    if (signup.status === "allocated") {
+      return `You're in (#${position})`;
+    }
+    if (signup.status === "waitlist") {
+      return `Waitlisted (#${position})`;
+    }
+    return "You're not currently signed up for this drop.";
   }
-  return "You're not currently signed up for this drop.";
+
+  if (held >= 1 && held === requested) {
+    return `You're in for ${held} ${bottleWord(held)} (#${position}).`;
+  }
+  if (held >= 1 && held < requested) {
+    const unfilled = requested - held;
+    return `You're in for ${held} of ${requested}. ${unfilled} more ${unfilled === 1 ? "is" : "are"} waitlisted.`;
+  }
+  return `Waitlisted for ${requested} ${bottleWord(requested)} (#${position}).`;
+}
+
+function formatMemberStatusPrompt(drop, signup, position) {
+  const requested = signup.requestedQty ?? 1;
+  const held = signup.heldQty ?? (signup.status === "allocated" ? 1 : 0);
+  const max = drop.maxPerPerson ?? 1;
+  let statusLine;
+  if (held >= 1 && held === requested) {
+    statusLine = `You're currently in for ${held} ${bottleWord(held)} (#${position}).`;
+  } else if (held >= 1 && held < requested) {
+    statusLine = `You're currently holding ${held} of ${requested} requested ${bottleWord(requested)} (#${position}).`;
+  } else {
+    statusLine = `You're currently waitlisted for ${requested} ${bottleWord(requested)} (holding 0, #${position}).`;
+  }
+  return `${statusLine} Choose a new quantity (1–${max}):`;
 }
 
 function formatDropClosedReply(status) {
@@ -138,6 +214,10 @@ function formatDropClosedReply(status) {
     return "This drop was canceled.";
   }
   return "This drop is closed.";
+}
+
+function formatDropLockedReply() {
+  return "This drop is locked.";
 }
 
 function formatDropStatus(status) {
@@ -162,10 +242,13 @@ function formatDropSettleReply(action, status) {
   return `That drop is ${status}.`;
 }
 
-function formatAllocatedList(signups = []) {
+function formatAllocatedList(signups = [], { showQuantity = false } = {}) {
   const allocated = signups.filter((row) => row?.status === "allocated");
   if (!allocated.length) return "_None_";
-  const lines = allocated.map((row, index) => `${index + 1}. <@${row.userId}>`);
+  const lines = allocated.map((row, index) => {
+    const qtySuffix = showQuantity ? ` ×${row.heldQty ?? 1}` : "";
+    return `${index + 1}. <@${row.userId}>${qtySuffix}`;
+  });
   const text = lines.join("\n");
   if (text.length <= ALLOCATED_FIELD_LIMIT) return text;
 
@@ -202,16 +285,60 @@ function discordTimestamp(iso) {
   return `<t:${seconds}:f> (<t:${seconds}:R>)`;
 }
 
+function parsePrefixedDropId(customId, prefix) {
+  if (typeof customId !== "string" || !customId.startsWith(prefix)) {
+    return null;
+  }
+  const dropId = customId.slice(prefix.length).trim();
+  return dropId || null;
+}
+
 function inButtonCustomId(dropId) {
   return `${IN_BUTTON_PREFIX}${dropId}`;
 }
 
 function parseInButtonCustomId(customId) {
-  if (typeof customId !== "string" || !customId.startsWith(IN_BUTTON_PREFIX)) {
-    return null;
-  }
-  const dropId = customId.slice(IN_BUTTON_PREFIX.length).trim();
-  return dropId || null;
+  return parsePrefixedDropId(customId, IN_BUTTON_PREFIX);
+}
+
+function qtyButtonCustomId(dropId) {
+  return `${QTY_BUTTON_PREFIX}${dropId}`;
+}
+
+function parseQtyButtonCustomId(customId) {
+  return parsePrefixedDropId(customId, QTY_BUTTON_PREFIX);
+}
+
+function outButtonCustomId(dropId) {
+  return `${OUT_BUTTON_PREFIX}${dropId}`;
+}
+
+function parseOutButtonCustomId(customId) {
+  return parsePrefixedDropId(customId, OUT_BUTTON_PREFIX);
+}
+
+function outConfirmCustomId(dropId) {
+  return `${OUT_CONFIRM_PREFIX}${dropId}`;
+}
+
+function parseOutConfirmCustomId(customId) {
+  return parsePrefixedDropId(customId, OUT_CONFIRM_PREFIX);
+}
+
+function outCancelCustomId(dropId) {
+  return `${OUT_CANCEL_PREFIX}${dropId}`;
+}
+
+function parseOutCancelCustomId(customId) {
+  return parsePrefixedDropId(customId, OUT_CANCEL_PREFIX);
+}
+
+function pickSelectCustomId(dropId) {
+  return `${PICK_SELECT_PREFIX}${dropId}`;
+}
+
+function parsePickSelectCustomId(customId) {
+  return parsePrefixedDropId(customId, PICK_SELECT_PREFIX);
 }
 
 function buildInButton(dropId, { disabled = false } = {}) {
@@ -222,15 +349,86 @@ function buildInButton(dropId, { disabled = false } = {}) {
     .setDisabled(Boolean(disabled));
 }
 
-function buildDropComponents(dropId, { disabled = false } = {}) {
-  return [new ActionRowBuilder().addComponents(buildInButton(dropId, { disabled }))];
+function buildQtyButton(dropId, { disabled = false } = {}) {
+  return new ButtonBuilder()
+    .setCustomId(qtyButtonCustomId(dropId))
+    .setLabel("Change quantity")
+    .setStyle(ButtonStyle.Secondary)
+    .setDisabled(Boolean(disabled));
+}
+
+function buildOutButton(dropId, { disabled = false } = {}) {
+  return new ButtonBuilder()
+    .setCustomId(outButtonCustomId(dropId))
+    .setLabel("Drop out")
+    .setStyle(ButtonStyle.Danger)
+    .setDisabled(Boolean(disabled));
+}
+
+function buildDropComponents(dropId, { disabled = false, maxPerPerson = null } = {}) {
+  if (maxPerPerson == null) {
+    return [new ActionRowBuilder().addComponents(buildInButton(dropId, { disabled }))];
+  }
+  return [
+    new ActionRowBuilder().addComponents(
+      buildInButton(dropId, { disabled }),
+      buildQtyButton(dropId, { disabled }),
+      buildOutButton(dropId, { disabled })
+    ),
+  ];
+}
+
+function buildQuantitySelectComponents(
+  dropId,
+  maxPerPerson,
+  { currentQty = null, allowDropOut = false } = {}
+) {
+  const max = Math.min(Math.max(Number(maxPerPerson) || 1, 1), MAX_PER_PERSON_LIMIT);
+  const options = [];
+  for (let qty = 1; qty <= max; qty += 1) {
+    options.push({
+      label: `${qty} ${bottleWord(qty)}`,
+      value: String(qty),
+      default: currentQty === qty,
+    });
+  }
+  if (allowDropOut && max < MAX_PER_PERSON_LIMIT) {
+    options.push({
+      label: "0 — Drop out",
+      value: "0",
+      default: false,
+    });
+  }
+  const select = new StringSelectMenuBuilder()
+    .setCustomId(pickSelectCustomId(dropId))
+    .setPlaceholder(`Choose quantity (1–${max})`)
+    .addOptions(options);
+  return [new ActionRowBuilder().addComponents(select)];
+}
+
+function buildDropOutConfirmComponents(dropId) {
+  return [
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(outConfirmCustomId(dropId))
+        .setLabel("Confirm")
+        .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(outCancelCustomId(dropId))
+        .setLabel("Keep me in")
+        .setStyle(ButtonStyle.Secondary)
+    ),
+  ];
 }
 
 function buildDropEmbed(drop, counts = {}, { signups } = {}) {
+  const maxPerPerson = counts.maxPerPerson ?? drop.maxPerPerson ?? null;
   const signupCounts = {
     allocated: counts.allocated ?? 0,
     waitlisted: counts.waitlisted ?? 0,
     bottleLimit: counts.bottleLimit ?? drop.bottleLimit ?? null,
+    maxPerPerson,
+    allocatedBottles: counts.allocatedBottles,
   };
   const embed = new EmbedBuilder()
     .setTitle(drop.bottleName)
@@ -270,7 +468,7 @@ function buildDropEmbed(drop, counts = {}, { signups } = {}) {
   if (drop.status === "closed") {
     fields.push({
       name: "Allocated",
-      value: formatAllocatedList(signups ?? []),
+      value: formatAllocatedList(signups ?? [], { showQuantity: maxPerPerson != null }),
       inline: false,
     });
   }
@@ -285,7 +483,10 @@ function isDropOpen(drop) {
 function buildDropMessage(drop, counts, { signups } = {}) {
   return {
     embeds: [buildDropEmbed(drop, counts, { signups })],
-    components: buildDropComponents(drop.id, { disabled: !isDropOpen(drop) }),
+    components: buildDropComponents(drop.id, {
+      disabled: !isDropOpen(drop),
+      maxPerPerson: drop.maxPerPerson ?? null,
+    }),
   };
 }
 
@@ -293,11 +494,21 @@ function buildStoredDropMessage(store, drop) {
   const resolved =
     drop?.id && typeof store?.getDrop === "function" ? store.getDrop(drop.id) || drop : drop;
   const signups = typeof store?.listSignups === "function" ? store.listSignups(resolved.id) : [];
+  const counts = countSignups(signups);
   return buildDropMessage(
     resolved,
     {
-      ...countSignups(signups),
+      allocated: counts.allocated,
+      waitlisted: counts.waitlisted,
       bottleLimit: resolved.bottleLimit ?? null,
+      ...(resolved.maxPerPerson != null
+        ? {
+            maxPerPerson: resolved.maxPerPerson,
+            allocatedBottles: counts.allocatedBottles,
+            requestedBottles: counts.requestedBottles,
+            waitingBottles: counts.waitingBottles,
+          }
+        : {}),
     },
     { signups }
   );
@@ -322,6 +533,11 @@ export {
   DROP_COMMAND_NAME,
   DROP_EMBED_COLOR,
   IN_BUTTON_PREFIX,
+  QTY_BUTTON_PREFIX,
+  OUT_BUTTON_PREFIX,
+  OUT_CONFIRM_PREFIX,
+  OUT_CANCEL_PREFIX,
+  PICK_SELECT_PREFIX,
   DropCreateValidationError,
   parseDropCreateInput,
   readCreateOptions,
@@ -330,7 +546,9 @@ export {
   signupCountsForDrop,
   formatSignupCounts,
   formatJoinReply,
+  formatMemberStatusPrompt,
   formatDropClosedReply,
+  formatDropLockedReply,
   formatDropStatus,
   formatDropSettleReply,
   formatDropPostUpdateReply,
@@ -339,8 +557,22 @@ export {
   discordTimestamp,
   inButtonCustomId,
   parseInButtonCustomId,
+  qtyButtonCustomId,
+  parseQtyButtonCustomId,
+  outButtonCustomId,
+  parseOutButtonCustomId,
+  outConfirmCustomId,
+  parseOutConfirmCustomId,
+  outCancelCustomId,
+  parseOutCancelCustomId,
+  pickSelectCustomId,
+  parsePickSelectCustomId,
   buildInButton,
+  buildQtyButton,
+  buildOutButton,
   buildDropComponents,
+  buildQuantitySelectComponents,
+  buildDropOutConfirmComponents,
   buildDropEmbed,
   buildDropMessage,
   buildStoredDropMessage,

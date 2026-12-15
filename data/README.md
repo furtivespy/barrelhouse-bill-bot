@@ -8,7 +8,7 @@ The container mounts a host directory at `/data`. That directory holds:
 
 JSON cannot have comments. Required secrets use `REPLACE_ME_*` strings. Optional guild and user ids are empty strings (`""`) so an unedited copy registers commands globally and uses the Discord application owner. Do not put a placeholder in `devGuildId` — Discord will 400 and `/ping` will not register.
 
-`drops.sqlite` is a relational store (not Enmap). It keeps `drops` (guild, channel, message, bottle name, optional tasting-note `description`, optional price / location / bottle limit / close time, status, creating mod) and `signups` (one row per user per drop, joined-at order, allocated/waitlist/removed, pickup `pending` / `picked_up` / `no_show`). Schema upgrades use `PRAGMA user_version`; do not recreate the file to add a column.
+`drops.sqlite` is a relational store (not Enmap). It keeps `drops` (guild, channel, message, bottle name, optional tasting-note `description`, optional price / location / bottle limit / `max_per_person` / close time, status, creating mod), `signups` (one row per user per drop, joined-at order, `requested_qty`, `held_qty`, derived `allocated`/`waitlist`/`removed` status, pickup `pending` / `picked_up` / `no_show`), and `drop_events` (audit log of sign-ups, quantity changes, drop-outs, mod removals, and redistributions). Schema upgrades use `PRAGMA user_version` (currently v2); do not recreate the file to add a column.
 
 ## Setup
 

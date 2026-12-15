@@ -301,10 +301,12 @@ describe("mod list formatting and CSV", () => {
     ]);
 
     expect(csv.startsWith(`${SIGNUP_CSV_HEADERS.join(",")}\r\n`)).toBe(true);
-    expect(csv).toContain('allocated,1,"user,""1""",allocated,picked_up,2026-10-24T12:00:00.000Z,,');
-    expect(csv).toContain("waitlist,1,user-2,waitlist,pending,2026-10-24T12:00:01.000Z,,");
     expect(csv).toContain(
-      "removed,1,user-3,removed,no_show,2026-10-24T11:00:00.000Z,mod-2,2026-10-24T13:00:00.000Z"
+      'allocated,1,"user,""1""",allocated,1,1,picked_up,2026-10-24T12:00:00.000Z,,'
+    );
+    expect(csv).toContain("waitlist,1,user-2,waitlist,1,0,pending,2026-10-24T12:00:01.000Z,,");
+    expect(csv).toContain(
+      "removed,1,user-3,removed,1,0,no_show,2026-10-24T11:00:00.000Z,mod-2,2026-10-24T13:00:00.000Z"
     );
     expect(csv.endsWith("\r\n")).toBe(true);
     expect(csvFilename({ bottleName: "EH Taylor / Small Batch" })).toBe("eh-taylor-small-batch.csv");
@@ -718,10 +720,14 @@ describe("/drop list, remove, pickup, export", () => {
     expect(payload.files).toHaveLength(1);
     expect(payload.files[0].name).toBe("eh-taylor-small-batch.csv");
     const csv = Buffer.from(payload.files[0].attachment).toString("utf8");
-    expect(csv).toContain("section,position,user_id,status,pickup_status,joined_at,removed_by,removed_at");
-    expect(csv).toContain("allocated,1,user-2,allocated,pending,");
-    expect(csv).toContain("allocated,2,user-3,allocated,pending,");
-    expect(csv).toContain("removed,1,user-1,removed,pending,2026-10-24T12:00:00.000Z,mod-1,2026-10-24T13:00:00.000Z");
+    expect(csv).toContain(
+      "section,position,user_id,status,requested_qty,held_qty,pickup_status,joined_at,removed_by,removed_at"
+    );
+    expect(csv).toContain("allocated,1,user-2,allocated,1,1,pending,");
+    expect(csv).toContain("allocated,2,user-3,allocated,1,1,pending,");
+    expect(csv).toContain(
+      "removed,1,user-1,removed,1,0,pending,2026-10-24T12:00:00.000Z,mod-1,2026-10-24T13:00:00.000Z"
+    );
     expect(csv).not.toContain("waitlist,");
     store.close();
   });
