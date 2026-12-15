@@ -362,6 +362,7 @@ describe("/drop list, remove, pickup, export", () => {
     expect(json.default_member_permissions).toBeUndefined();
     expect(json.options.map((option) => option.name)).toEqual([
       "create",
+      "max",
       "close",
       "cancel",
       "list",

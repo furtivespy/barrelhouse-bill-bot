@@ -32,7 +32,7 @@ describe("control-bill", () => {
     const drop = await runFixtureFile(
       path.join(ROOT, "scripts/control-fixtures/drop-lifecycle.js")
     );
-    expect(allText(drop.results)).toContain("Drop closed");
+    expect(allText(drop.results)).toContain("Drop locked");
     expect(drop.returned).toEqual({
       dropStatus: "closed",
       signups: [
@@ -40,7 +40,7 @@ describe("control-bill", () => {
         { userId: "user-2", status: "allocated", requestedQty: 3, heldQty: 2 },
         { userId: "user-3", status: "allocated", requestedQty: 2, heldQty: 2 },
       ],
-      eventsCount: 7,
+      eventsCount: 8,
     });
     expect(drop.results.flatMap((r) => r.logged)).toEqual([]);
   });

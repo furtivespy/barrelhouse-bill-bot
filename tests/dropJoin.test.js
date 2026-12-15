@@ -185,7 +185,7 @@ describe("join reply copy", () => {
     expect(formatJoinReply({ signup: { status: "removed" }, position: null })).toBe(
       "You're not currently signed up for this drop."
     );
-    expect(formatDropClosedReply("closed")).toBe("This drop is closed.");
+    expect(formatDropClosedReply("closed")).toBe("This drop is locked.");
     expect(formatDropClosedReply("canceled")).toBe("This drop was canceled.");
   });
 });
@@ -523,7 +523,7 @@ describe("In button handler", () => {
     const canceledPress = await pressIn(command, canceled.id, "user-1");
 
     expect(closedPress.interaction.defers[0]).toEqual({ flags: MessageFlags.Ephemeral });
-    expect(privatePayload(closedPress.interaction)).toEqual({ content: "This drop is closed." });
+    expect(privatePayload(closedPress.interaction)).toEqual({ content: "This drop is locked." });
     expect(privatePayload(canceledPress.interaction)).toEqual({
       content: "This drop was canceled.",
     });

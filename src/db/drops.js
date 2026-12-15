@@ -98,6 +98,14 @@ class QuantityExceedsMaxError extends DropValidationError {
     this.maxPerPerson = maxPerPerson;
   }
 }
+class LegacyDropError extends DropValidationError {
+  constructor(
+    message = "Cannot change max per person on a legacy drop. Legacy drops are one per person.",
+    options
+  ) {
+    super(message, options);
+  }
+}
 
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -176,6 +184,18 @@ function optionalMaxPerPerson(value, field = "maxPerPerson") {
     throw new DropValidationError(message);
   }
   return limit;
+}
+
+function requiredMaxPerPerson(value, field = "maxPerPerson") {
+  const message = `${field} must be an integer between 1 and ${MAX_PER_PERSON_LIMIT}`;
+  if (value == null || value === "" || typeof value === "boolean") {
+    throw new DropValidationError(message);
+  }
+  const parsed = optionalMaxPerPerson(value, field);
+  if (parsed == null) {
+    throw new DropValidationError(message);
+  }
+  return parsed;
 }
 
 function requiredQuantity(value, field = "quantity") {
@@ -641,9 +661,21 @@ class DropStore {
     return this.getDrop(existing.id);
   }
 
-  setDropStatus(id, status) {
+  setDropStatus(id, status, options = {}) {
     const resolved = oneOf(status, ["closed", "canceled"], "status");
     const dropId = requiredText(id, "id");
+    if (!isPlainObject(options)) {
+      throw new DropValidationError("status options must be an object");
+    }
+    const actorId = optionalText(options.actorId, "actorId");
+    const actorKind =
+      options.actorKind !== undefined
+        ? oneOf(options.actorKind, EVENT_ACTOR_KINDS, "actorKind")
+        : actorId
+          ? "mod"
+          : "system";
+    const atOption =
+      options.at !== undefined ? optionalTimestamp(options.at, "at") : null;
 
     return runImmediate(this.db, () => {
       const drop = this.getDrop(dropId);
@@ -665,9 +697,98 @@ class DropStore {
 
       const updated = this.updateDrop(drop.id, { status: resolved });
       const signups = this.listSignups(updated.id);
+      const counts = signupCountsFromRows(signups, updated.bottleLimit, updated.maxPerPerson);
+      this.recordEvent({
+        dropId: updated.id,
+        at: atOption || new Date().toISOString(),
+        actorId,
+        actorKind,
+        kind: resolved === "closed" ? "lock" : "cancel",
+        targetUserId: null,
+        before: { status: drop.status },
+        after: {
+          status: resolved,
+          allocatedBottles: counts.allocatedBottles ?? counts.allocated,
+          allocatedUsers: counts.allocated,
+        },
+      });
       return {
         drop: updated,
         alreadySettled: false,
+        signups,
+        counts,
+      };
+    });
+  }
+
+  setMaxPerPerson(dropId, newMax, options = {}) {
+    const resolvedDropId = requiredText(dropId, "dropId");
+    const resolvedMax = requiredMaxPerPerson(newMax, "max_per_person");
+    if (!isPlainObject(options)) {
+      throw new DropValidationError("max options must be an object");
+    }
+    const actorId = optionalText(options.actorId, "actorId");
+    const announced = Boolean(options.announced);
+    const atOption =
+      options.at !== undefined ? optionalTimestamp(options.at, "at") : null;
+
+    return runImmediate(this.db, () => {
+      const drop = this.getDrop(resolvedDropId);
+      if (!drop) {
+        throw new DropNotFoundError(`drop not found: ${resolvedDropId}`);
+      }
+      if (drop.status !== "open") {
+        throw new DropNotOpenError(drop.status);
+      }
+      if (drop.maxPerPerson == null) {
+        throw new LegacyDropError();
+      }
+
+      const previousMax = drop.maxPerPerson;
+      if (previousMax === resolvedMax) {
+        const signups = this.listSignups(drop.id);
+        return {
+          drop,
+          previousMax,
+          newMax: resolvedMax,
+          changed: false,
+          direction: "none",
+          heldAboveNewMax: [],
+          eventId: null,
+          signups,
+          counts: signupCountsFromRows(signups, drop.bottleLimit, drop.maxPerPerson),
+        };
+      }
+
+      const updated = this.updateDrop(drop.id, { maxPerPerson: resolvedMax });
+      const direction = resolvedMax > previousMax ? "raise" : "lower";
+      const signups = this.listSignups(updated.id);
+      const heldAboveNewMax = signups.filter(
+        (row) => row.status !== "removed" && row.heldQty > resolvedMax
+      );
+      const eventId = this.recordEvent({
+        dropId: updated.id,
+        at: atOption || new Date().toISOString(),
+        actorId,
+        actorKind: "mod",
+        kind: "max_change",
+        targetUserId: null,
+        before: { maxPerPerson: previousMax },
+        after: {
+          maxPerPerson: resolvedMax,
+          direction,
+          announced,
+        },
+      });
+
+      return {
+        drop: updated,
+        previousMax,
+        newMax: resolvedMax,
+        changed: true,
+        direction,
+        heldAboveNewMax,
+        eventId,
         signups,
         counts: signupCountsFromRows(signups, updated.bottleLimit, updated.maxPerPerson),
       };
@@ -758,7 +879,7 @@ class DropStore {
     const resolvedKind = requiredText(kind, "kind");
     const resolvedAt = optionalTimestamp(at, "at") || new Date().toISOString();
 
-    this.db
+    const result = this.db
       .query(
         `INSERT INTO drop_events (
           drop_id, at, actor_id, actor_kind, kind, target_user_id, before_json, after_json
@@ -774,6 +895,17 @@ class DropStore {
         before == null ? null : JSON.stringify(before),
         after == null ? null : JSON.stringify(after)
       );
+    return Number(result.lastInsertRowid);
+  }
+
+  updateDropEventAfter(eventId, after) {
+    const id = Number(eventId);
+    if (!Number.isInteger(id) || id < 1) {
+      throw new DropValidationError("eventId must be a positive integer");
+    }
+    this.db
+      .query("UPDATE drop_events SET after_json = ? WHERE id = ?")
+      .run(after == null ? null : JSON.stringify(after), id);
   }
 
   listDropEvents(dropId) {
@@ -782,6 +914,16 @@ class DropStore {
       .query("SELECT * FROM drop_events WHERE drop_id = ? ORDER BY id ASC")
       .all(resolvedDropId);
     return rows.map(mapDropEvent);
+  }
+
+  getLatestMaxChange(dropId) {
+    const resolvedDropId = requiredText(dropId, "dropId");
+    const row = this.db
+      .query(
+        "SELECT * FROM drop_events WHERE drop_id = ? AND kind = 'max_change' ORDER BY id DESC LIMIT 1"
+      )
+      .get(resolvedDropId);
+    return mapDropEvent(row) ?? null;
   }
 
   // Assumes the caller already holds a write transaction (BEGIN IMMEDIATE).
@@ -1460,10 +1602,12 @@ export {
   DropNotOpenError,
   DropAlreadySettledError,
   QuantityExceedsMaxError,
+  LegacyDropError,
   requiredText,
   optionalText,
   optionalBottleLimit,
   optionalMaxPerPerson,
+  requiredMaxPerPerson,
   requiredQuantity,
   optionalTimestamp,
   effectiveMaxPerPerson,

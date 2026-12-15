@@ -94,6 +94,11 @@ function createOptionBag(options = {}) {
     getBoolean(name) {
       return options.booleans?.[name] ?? null;
     },
+    getRole(name) {
+      const value = options.roles?.[name];
+      if (!value) return null;
+      return typeof value === "string" ? { id: value, name: value } : value;
+    },
     getUser(name) {
       const value = options.users?.[name];
       if (!value) return null;
@@ -284,7 +289,20 @@ async function createSession(base = {}, sharedResults = []) {
       isAutocomplete: () => kind === "autocomplete",
       isAnySelectMenu: () => kind === "selectMenu",
       isStringSelectMenu: () => kind === "selectMenu",
-      isModalSubmit: () => false,
+      isModalSubmit: () => kind === "modal",
+      async showModal(modal) {
+        interaction.replied = true;
+        const json = typeof modal?.toJSON === "function" ? modal.toJSON() : modal;
+        replies.push({
+          kind: "modal",
+          text: json?.title ?? null,
+          embeds: [],
+          visibility: "ephemeral",
+          components: json?.components?.length ?? 0,
+          files: 0,
+        });
+        return modal;
+      },
       async deferReply(opts) {
         interaction.deferred = true;
         deferred += 1;
@@ -376,6 +394,21 @@ async function createSession(base = {}, sharedResults = []) {
           customId,
           values: options.values || [],
           message: targetMsg,
+        },
+      });
+    },
+    modal(customId, options = {}) {
+      const fields = options.fields || {};
+      return dispatch("modal", `modal ${customId}`, {
+        actor: options.actor,
+        userId: options.userId,
+        extra: {
+          customId,
+          fields: {
+            getTextInputValue(id) {
+              return fields[id] ?? "";
+            },
+          },
         },
       });
     },

@@ -207,10 +207,10 @@ function channelClient(store, edits, extras = {}) {
 
 describe("drop close/cancel formatting", () => {
   test("settle replies distinguish already-closed from canceled", () => {
-    expect(formatDropSettleReply("close", "closed")).toBe("That drop is already closed.");
+    expect(formatDropSettleReply("close", "closed")).toBe("That drop is already locked.");
     expect(formatDropSettleReply("close", "canceled")).toBe("That drop was canceled.");
     expect(formatDropSettleReply("cancel", "canceled")).toBe("That drop is already canceled.");
-    expect(formatDropSettleReply("cancel", "closed")).toBe("That drop is already closed.");
+    expect(formatDropSettleReply("cancel", "closed")).toBe("That drop is already locked.");
   });
 });
 
@@ -226,12 +226,12 @@ describe("/drop close and /drop cancel", () => {
     expect(result.drop.status).toBe("closed");
     expect(store.getDrop("drop-1").status).toBe("closed");
     expect(privatePayload(interaction)).toEqual({
-      content: "Drop closed. Final allocated list posted.",
+      content: "Drop locked. Final allocated list posted.",
     });
     expect(interaction.channelEdits).toHaveLength(1);
     expect(interaction.channelEdits[0].messageId).toBe("msg-drop");
     const embed = interaction.channelEdits[0].payload.embeds[0].toJSON();
-    expect(embed.footer.text).toBe("Closed");
+    expect(embed.footer.text).toBe("Locked");
     expect(embed.fields).toEqual(
       expect.arrayContaining([
         { name: "Allocated", value: "1. <@user-1>\n2. <@user-2>", inline: false },
@@ -271,11 +271,11 @@ describe("/drop close and /drop cancel", () => {
     await command.execute(commandInteraction({ subcommand: "close" }));
     const closedAgain = commandInteraction({ subcommand: "close" });
     await command.execute(closedAgain);
-    expect(privatePayload(closedAgain)).toEqual({ content: "That drop is already closed." });
+    expect(privatePayload(closedAgain)).toEqual({ content: "That drop is already locked." });
 
     const cancelClosed = commandInteraction({ subcommand: "cancel" });
     await command.execute(cancelClosed);
-    expect(privatePayload(cancelClosed)).toEqual({ content: "That drop is already closed." });
+    expect(privatePayload(cancelClosed)).toEqual({ content: "That drop is already locked." });
 
     const other = seedOpenDrop(store, { id: "drop-2", bottleName: "Blanton's", messageId: "msg-2" });
     await command.execute(
@@ -348,7 +348,7 @@ describe("/drop close and /drop cancel", () => {
     };
     await command.button(interaction);
 
-    expect(interaction.editReplies[0]).toEqual({ content: "This drop is closed." });
+    expect(interaction.editReplies[0]).toEqual({ content: "This drop is locked." });
     expect(store.getSignup("drop-1", "user-9")).toBeUndefined();
     store.close();
   });
@@ -400,7 +400,7 @@ describe("/drop close and /drop cancel", () => {
 
     expect(store.getDrop("drop-1").status).toBe("closed");
     expect(privatePayload(interaction)).toEqual({
-      content: "Drop closed, but the post could not be updated. Try /drop close again.",
+      content: "Drop locked, but the post could not be updated. Try /drop close again.",
     });
     store.close();
   });
@@ -427,9 +427,9 @@ describe("/drop close and /drop cancel", () => {
     const retry = commandInteraction({ subcommand: "close" });
     await command.execute(retry);
 
-    expect(privatePayload(retry)).toEqual({ content: "That drop is already closed." });
+    expect(privatePayload(retry)).toEqual({ content: "That drop is already locked." });
     expect(retry.channelEdits).toHaveLength(1);
-    expect(retry.channelEdits[0].payload.embeds[0].toJSON().footer.text).toBe("Closed");
+    expect(retry.channelEdits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
     expect(retry.channelEdits[0].payload.components[0].toJSON().components[0].disabled).toBe(true);
     store.close();
   });
@@ -454,7 +454,7 @@ describe("/drop close and /drop cancel", () => {
     );
 
     expect(store.getDrop(drop.id).status).toBe("closed");
-    expect(edits[0].embeds[0].toJSON().footer.text).toBe("Closed");
+    expect(edits[0].embeds[0].toJSON().footer.text).toBe("Locked");
     expect(edits[0].components[0].toJSON().components[0].disabled).toBe(true);
     const allocated = edits[0].embeds[0].toJSON().fields.find((field) => field.name === "Allocated");
     expect(allocated.value).toContain("<@user-1>");
@@ -481,7 +481,7 @@ describe("DropCloser", () => {
     expect(edits).toHaveLength(1);
     expect(edits[0].messageId).toBe("msg-drop");
     const embed = edits[0].payload.embeds[0].toJSON();
-    expect(embed.footer.text).toBe("Closed");
+    expect(embed.footer.text).toBe("Locked");
     expect(embed.fields).toEqual(
       expect.arrayContaining([
         { name: "Allocated", value: "1. <@user-1>\n2. <@user-2>", inline: false },
@@ -629,10 +629,10 @@ describe("DropCloser", () => {
     expect(drop.status).toBe("closed");
     expect(store.getDrop(drop.id).status).toBe("closed");
     expect(edits[0].messageId).toBe("msg-create");
-    expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Closed");
+    expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
     expect(edits[0].payload.components[0].toJSON().components[0].disabled).toBe(true);
     expect(privates).toEqual([
-      { content: "Drop posted and closed (the close time was already past)." },
+      { content: "Drop posted and locked (the close time was already past)." },
     ]);
     client.dropCloser.stop();
     store.close();
@@ -687,7 +687,7 @@ describe("DropCloser", () => {
     const closer = new DropCloser(channelClient(store, edits));
     await closer.closeDueDrop(drop.id);
     expect(edits).toHaveLength(1);
-    expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Closed");
+    expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
     store.close();
   });
 
@@ -763,7 +763,7 @@ describe("DropCloser", () => {
 
     await clock.advance(1_000);
     expect(edits).toHaveLength(1);
-    expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Closed");
+    expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
     expect(edits[0].payload.components[0].toJSON().components[0].disabled).toBe(true);
     closer.stop();
     store.close();
@@ -846,10 +846,10 @@ describe("DropCloser", () => {
     const drop = await command.execute(interaction);
 
     expect(drop.status).toBe("closed");
-    expect(postedPayload.embeds[0].toJSON().footer.text).toBe("Closed");
+    expect(postedPayload.embeds[0].toJSON().footer.text).toBe("Locked");
     expect(postedPayload.components[0].toJSON().components[0].disabled).toBe(true);
     expect(privates).toEqual([
-      { content: "Drop posted and closed (the close time was already past)." },
+      { content: "Drop posted and locked (the close time was already past)." },
     ]);
     client.dropCloser.stop();
     store.close();

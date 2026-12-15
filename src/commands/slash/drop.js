@@ -10,19 +10,26 @@ import {
   DropNotFoundError,
   DropNotOpenError,
   DropValidationError,
+  LegacyDropError,
   MAX_PER_PERSON_LIMIT,
   QuantityExceedsMaxError,
   SignupNotFoundError,
+  requiredMaxPerPerson,
 } from "../../db/drops.js";
 import {
+  MAX_MODAL_FIELD_ID,
+  buildChangeMaxModal,
   buildModListPayload,
   buildSignupCsv,
   csvFilename,
   dropAutocompleteChoices,
   formatDropManageDenied,
+  formatMaxChangeReply,
   formatPickupReply,
   formatRemoveReply,
   hasDropManagePermission,
+  parseMaxButtonCustomId,
+  parseMaxModalCustomId,
   parsePickupButtonCustomId,
   readDropRef,
   resolveCachedDropChannelId,
@@ -39,10 +46,10 @@ import {
   buildStoredDropMessage,
   editDropPost,
   formatDropClosedReply,
-  formatDropLockedReply,
   formatDropPostUpdateReply,
   formatDropSettleReply,
   formatJoinReply,
+  formatMaxRaiseAnnouncement,
   formatMemberStatusPrompt,
   isDropOpen,
   parseDropCreateInput,
@@ -53,6 +60,7 @@ import {
   parsePickSelectCustomId,
   parseQtyButtonCustomId,
   readCreateOptions,
+  replyToDropPost,
 } from "../../util/dropPost.js";
 import { resolveTimeZone } from "../../util/timeZone.js";
 
@@ -153,7 +161,7 @@ class Drop extends SlashCommand {
     super(client, {
       name: DROP_COMMAND_NAME,
       description: "Create and manage bottle drops",
-      usage: "/drop create | close | cancel | list | remove | pickup | export",
+      usage: "/drop create | max | close | cancel | list | remove | pickup | export",
       enabled: true,
       permLevel: "User",
     });
@@ -219,7 +227,38 @@ class Drop extends SlashCommand {
       )
       .addSubcommand((subcommand) =>
         addDropOption(
-          subcommand.setName("close").setDescription("Close a drop and post the allocated list (mods only)")
+          subcommand
+            .setName("max")
+            .setDescription("Change max bottles per person on an open drop (mods only)")
+            .addIntegerOption((option) =>
+              option
+                .setName("value")
+                .setDescription("New max bottles per person (1-25)")
+                .setRequired(true)
+                .setMinValue(1)
+                .setMaxValue(MAX_PER_PERSON_LIMIT)
+            )
+            .addStringOption((option) =>
+              option
+                .setName("announce")
+                .setDescription("Post a public reply when raising the max (default: yes)")
+                .setRequired(false)
+                .addChoices(
+                  { name: "yes", value: "yes" },
+                  { name: "no", value: "no" }
+                )
+            )
+            .addRoleOption((option) =>
+              option
+                .setName("ping")
+                .setDescription("Optional role to ping when announcing a raise (default: none)")
+                .setRequired(false)
+            )
+        )
+      )
+      .addSubcommand((subcommand) =>
+        addDropOption(
+          subcommand.setName("close").setDescription("Lock a drop and post the final allocated list (mods only)")
         )
       )
       .addSubcommand((subcommand) =>
@@ -294,6 +333,9 @@ class Drop extends SlashCommand {
     const subcommand = interaction.options?.getSubcommand?.(false) || "create";
     if (subcommand === "create") {
       return this.executeCreate(interaction);
+    }
+    if (subcommand === "max") {
+      return this.executeMax(interaction);
     }
     if (subcommand === "close") {
       return this.executeClose(interaction);
@@ -423,9 +465,9 @@ class Drop extends SlashCommand {
         }
         const ack = postedOk
           ? postedElsewhere
-            ? `Drop posted in <#${targetChannelId}> and closed (the close time was already past).`
-            : "Drop posted and closed (the close time was already past)."
-          : "The drop closed because the close time was already past, but the public post could not be updated. Try /drop close.";
+            ? `Drop posted in <#${targetChannelId}> and locked (the close time was already past).`
+            : "Drop posted and locked (the close time was already past)."
+          : "The drop locked because the close time was already past, but the public post could not be updated. Try /drop close.";
         if (via === "send" || !postedOk) {
           await tryReplyPrivately(interaction, ack, this.client?.logger);
         }
@@ -488,6 +530,103 @@ class Drop extends SlashCommand {
     return true;
   }
 
+  async applyMaxChange(interaction, drop, value, { announce = true, pingRole = null } = {}) {
+    const store = this.requireDropStore();
+    const shouldAnnounceIfRaised = Boolean(announce);
+    const willAnnounce =
+      shouldAnnounceIfRaised && drop.maxPerPerson != null && value > drop.maxPerPerson;
+
+    let result;
+    try {
+      result = store.setMaxPerPerson(drop.id, value, {
+        actorId: interaction.user?.id ?? null,
+        announced: willAnnounce,
+      });
+    } catch (error) {
+      if (error instanceof DropNotOpenError) {
+        await replyPrivately(interaction, formatDropClosedReply(error.dropStatus));
+        return;
+      }
+      if (
+        error instanceof LegacyDropError ||
+        error instanceof DropValidationError ||
+        error instanceof DropNotFoundError
+      ) {
+        await replyPrivately(interaction, error.message);
+        return;
+      }
+      throw error;
+    }
+
+    if (!result.changed) {
+      await replyPrivately(interaction, formatMaxChangeReply(result));
+      return result;
+    }
+
+    const postUpdated = await this.updatePostedDrop(interaction, result.drop);
+
+    let announced = false;
+    let announceFailed = false;
+    if (result.direction === "raise" && shouldAnnounceIfRaised) {
+      const announcement = formatMaxRaiseAnnouncement(result.drop, result.newMax, {
+        pingRoleId: pingRole?.id ?? null,
+      });
+      try {
+        const sent = await replyToDropPost(this.client, interaction, result.drop, announcement);
+        if (sent) {
+          announced = true;
+        } else {
+          announceFailed = true;
+        }
+      } catch (error) {
+        this.client?.logger?.error(error, "drop max announce");
+        announceFailed = true;
+      }
+      if (announceFailed && result.eventId != null && typeof store.updateDropEventAfter === "function") {
+        try {
+          store.updateDropEventAfter(result.eventId, {
+            maxPerPerson: result.newMax,
+            direction: result.direction,
+            announced: false,
+          });
+        } catch (error) {
+          this.client?.logger?.error(error, "drop max event update");
+        }
+      }
+    }
+
+    await replyPrivately(
+      interaction,
+      formatMaxChangeReply(result, { announced, announceFailed, postUpdated })
+    );
+    return result;
+  }
+
+  async executeMax(interaction) {
+    if (await this.denyUnlessDropManager(interaction)) {
+      return;
+    }
+
+    await deferPrivately(interaction);
+
+    try {
+      const drop = this.resolveCommandDrop(interaction);
+      const rawValue = interaction.options?.getInteger?.("value");
+      const value = requiredMaxPerPerson(rawValue, "value");
+      const announceOpt = interaction.options?.getString?.("announce");
+      const announce = announceOpt !== "no";
+      const pingRole = interaction.options?.getRole?.("ping") ?? null;
+      return await this.applyMaxChange(interaction, drop, value, { announce, pingRole });
+    } catch (error) {
+      const message = dropCommandErrorMessage(error);
+      if (message) {
+        await replyPrivately(interaction, message);
+        return;
+      }
+      throw error;
+    }
+  }
+
   async executeSettle(interaction, { action, status, successMessage }) {
     if (await this.denyUnlessDropManager(interaction)) {
       return;
@@ -500,7 +639,10 @@ class Drop extends SlashCommand {
       const drop = this.resolveCommandDrop(interaction);
       let result;
       try {
-        result = store.setDropStatus(drop.id, status);
+        result = store.setDropStatus(drop.id, status, {
+          actorId: interaction.user?.id ?? null,
+          actorKind: "mod",
+        });
       } catch (error) {
         if (error instanceof DropAlreadySettledError) {
           const posted = await this.updatePostedDrop(interaction, drop);
@@ -539,7 +681,7 @@ class Drop extends SlashCommand {
     return this.executeSettle(interaction, {
       action: "close",
       status: "closed",
-      successMessage: "Drop closed. Final allocated list posted.",
+      successMessage: "Drop locked. Final allocated list posted.",
     });
   }
 
@@ -559,7 +701,9 @@ class Drop extends SlashCommand {
     try {
       const store = this.requireDropStore();
       const drop = this.resolveCommandDrop(interaction);
-      const payload = buildModListPayload(drop, store.listSignups(drop.id));
+      const lastMaxChange =
+        typeof store.getLatestMaxChange === "function" ? store.getLatestMaxChange(drop.id) : null;
+      const payload = buildModListPayload(drop, store.listSignups(drop.id), { lastMaxChange });
       await replyPrivately(interaction, null, payload);
       return drop;
     } catch (error) {
@@ -709,7 +853,13 @@ class Drop extends SlashCommand {
       }
 
       const result = store.setPickupStatus(pickup.dropId, pickup.userId, pickup.pickupStatus);
-      const payload = buildModListPayload(result.drop, store.listSignups(result.drop.id));
+      const lastMaxChange =
+        typeof store.getLatestMaxChange === "function"
+          ? store.getLatestMaxChange(result.drop.id)
+          : null;
+      const payload = buildModListPayload(result.drop, store.listSignups(result.drop.id), {
+        lastMaxChange,
+      });
       if (typeof interaction.update === "function" && !interaction.deferred && !interaction.replied) {
         await interaction.update(payload);
         return result;
@@ -915,7 +1065,7 @@ class Drop extends SlashCommand {
       return;
     }
     if (!isDropOpen(drop)) {
-      await replyPrivately(interaction, formatDropLockedReply());
+      await replyPrivately(interaction, formatDropClosedReply(drop.status));
       return;
     }
 
@@ -954,7 +1104,7 @@ class Drop extends SlashCommand {
       return;
     }
     if (!isDropOpen(drop)) {
-      await replyPrivately(interaction, formatDropLockedReply());
+      await replyPrivately(interaction, formatDropClosedReply(drop.status));
       return;
     }
 
@@ -992,7 +1142,7 @@ class Drop extends SlashCommand {
         return;
       }
       if (error instanceof DropNotOpenError) {
-        await replyPrivately(interaction, formatDropLockedReply());
+        await replyPrivately(interaction, formatDropClosedReply(error.dropStatus));
         return;
       }
       throw error;
@@ -1010,6 +1160,82 @@ class Drop extends SlashCommand {
 
   async handleOutCancelButton(interaction) {
     await replyPrivately(interaction, "Kept your spot in this drop.");
+  }
+
+  async handleMaxButton(interaction, dropId) {
+    if (await this.denyUnlessDropManager(interaction)) {
+      return;
+    }
+
+    const store = this.client?.drops;
+    if (!store || typeof store.getDrop !== "function") {
+      await replyPrivately(interaction, "Drop storage is not available.");
+      return;
+    }
+
+    const drop = store.getDrop(dropId);
+    if (!drop) {
+      await replyPrivately(interaction, "That drop could not be found.");
+      return;
+    }
+    if (drop.guildId !== interaction.guildId) {
+      await replyPrivately(interaction, "That drop is not in this server.");
+      return;
+    }
+    if (!isDropOpen(drop)) {
+      await replyPrivately(interaction, formatDropClosedReply(drop.status));
+      return;
+    }
+    if (drop.maxPerPerson == null) {
+      await replyPrivately(interaction, new LegacyDropError().message);
+      return;
+    }
+    if (typeof interaction.showModal !== "function") {
+      await replyPrivately(interaction, "Use `/drop max` to change the max per person.");
+      return;
+    }
+
+    await interaction.showModal(buildChangeMaxModal(drop));
+  }
+
+  async modal(interaction) {
+    const dropId = parseMaxModalCustomId(interaction.customId);
+    if (!dropId) {
+      await replyPrivately(interaction, "Unknown drop action.");
+      return;
+    }
+
+    if (await this.denyUnlessDropManager(interaction)) {
+      return;
+    }
+
+    await deferPrivately(interaction);
+
+    try {
+      const store = this.requireDropStore();
+      const drop = store.getDrop(dropId);
+      if (!drop) {
+        await replyPrivately(interaction, "That drop could not be found.");
+        return;
+      }
+      if (drop.guildId !== interaction.guildId) {
+        await replyPrivately(interaction, "That drop is not in this server.");
+        return;
+      }
+      const rawValue = interaction.fields?.getTextInputValue?.(MAX_MODAL_FIELD_ID);
+      const value = requiredMaxPerPerson(rawValue, "max_per_person");
+      return await this.applyMaxChange(interaction, drop, value, {
+        announce: true,
+        pingRole: null,
+      });
+    } catch (error) {
+      const message = dropCommandErrorMessage(error);
+      if (message) {
+        await replyPrivately(interaction, message);
+        return;
+      }
+      throw error;
+    }
   }
 
   async selectMenu(interaction) {
@@ -1045,7 +1271,7 @@ class Drop extends SlashCommand {
       return;
     }
     if (!isDropOpen(drop)) {
-      await replyPrivately(interaction, formatDropLockedReply());
+      await replyPrivately(interaction, formatDropClosedReply(drop.status));
       return;
     }
 
@@ -1078,7 +1304,7 @@ class Drop extends SlashCommand {
         return;
       }
       if (error instanceof DropNotOpenError) {
-        await replyPrivately(interaction, formatDropLockedReply());
+        await replyPrivately(interaction, formatDropClosedReply(error.dropStatus));
         return;
       }
       if (error instanceof QuantityExceedsMaxError || error instanceof DropValidationError) {
@@ -1097,6 +1323,11 @@ class Drop extends SlashCommand {
     const pickup = parsePickupButtonCustomId(interaction.customId);
     if (pickup) {
       return this.handlePickupButton(interaction, pickup);
+    }
+
+    const maxDropId = parseMaxButtonCustomId(interaction.customId);
+    if (maxDropId) {
+      return this.handleMaxButton(interaction, maxDropId);
     }
 
     const inDropId = parseInButtonCustomId(interaction.customId);

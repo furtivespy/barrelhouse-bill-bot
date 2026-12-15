@@ -45,16 +45,29 @@ Members use the buttons on the drop post while it is open:
 - Partial fills are allowed (e.g. asking for 3 when 1 bottle is left gives 1 and waitlists 2). When bottles free up from a lower, drop-out, or mod removal, they are redistributed **breadth-first** in sign-up order (everyone gets their first bottle before anyone gets a second).
 - All sign-up confirmations and mod replies are **private (ephemeral)** in-channel. Barrelhouse Bill does not send DMs.
 
-### 3. Manage the roster
+### 3. Raise or lower the max per person while the drop is live
+
+A common routine is starting a drop at `max_per_person:1` so everyone gets a fair first shot, then raising the limit after ~30 minutes if bottles are still available:
+
+```text
+/drop max value:2
+```
+
+- **Raise the max:** updates the drop post with the new max and posts a public reply under the drop post letting members know they can press **Change quantity** to ask for more until the drop is locked. Nobody's held bottles change automatically, and nobody is reordered.
+  - Default is **no ping**. Pass `ping:@Role` to ping a role with the announcement, or `announce:no` to update the post silently without a public reply.
+- **Lower the max:** applies to new requests and raises only. **Nobody loses bottles they already hold.** The mod's private reply lists anyone currently holding more than the new max, and no public announcement is posted.
+- **Quick modal from `/drop list`:** on an open drop, click the **Change max** button at the bottom of the private `/drop list` view to enter a new max (1–25) without typing `/drop max`.
+
+### 4. Manage the roster
 
 All mod commands accept an optional `drop` argument (with autocomplete). If you omit `drop`, the bot checks the current channel first, then your server's configured `dropChannel`.
 
-- **View the full list:** `/drop list` — privately shows the numbered Allocated list and Waitlist with per-member quantities (e.g. `×2` or `×1 of 3` when partially filled), plus quick **Picked up** and **No-show** buttons for the first 5 allocated members.
+- **View the full list:** `/drop list` — privately shows the last max change (if any), the numbered Allocated list and Waitlist with per-member quantities (e.g. `×2` or `×1 of 3` when partially filled), quick **Picked up** and **No-show** buttons for the first allocated members, and a **Change max** button while the drop is open.
 - **Remove someone:** `/drop remove user:@member` — removes them from the drop. While the drop is open, removing an allocated member releases all of their bottles and redistributes them breadth-first.
 - **Mark pickups:** click the buttons on `/drop list`, or run `/drop pickup user:@member status:<Picked up | No-show | Pending>`.
 - **Export a CSV:** `/drop export` — downloads a private CSV of allocated, waitlisted, and removed entries including `requested_qty` and `held_qty`.
 
-### 4. Close or cancel the drop
+### 5. Lock or cancel the drop
 
-- **Close:** `/drop close` — disables the drop buttons and posts the final allocated list with quantities on the drop message. (Happens automatically if `close_time` was set.)
-- **Cancel:** `/drop cancel` — cancels the drop and disables the buttons without posting an allocated list.
+- **Lock (`/drop close`):** freezes all quantities, disables the **In**, **Change quantity**, **Drop out**, and **Change max** actions, marks the drop post **Locked**, and posts the final allocated list with quantities (plus any bottles left over). Auto-close at `close_time` locks the same way. A locked drop cannot be reopened.
+- **Cancel (`/drop cancel`):** cancels the drop and disables the buttons without posting an allocated list.
