@@ -7,6 +7,7 @@ import { MessageFlags } from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
 import DropStore, {
   DRAFT_TTL_MS,
+  DraftPublishingError,
   DropLimitBelowHeldError,
   SCHEMA_VERSION,
 } from "../src/db/drops.js";
@@ -16,6 +17,7 @@ import {
   buildDropImageAttachment,
   detectImageExtension,
   downloadAndValidateImage,
+  isBlockedIp,
   resolveStoredImagePath,
   saveImageBuffer,
 } from "../src/util/dropImages.js";
@@ -29,6 +31,7 @@ import {
   wizEditSelectCustomId,
   wizModalCustomId,
   wizOpenStepCustomId,
+  wizPreviewCustomId,
   wizPublishCustomId,
   wizRestartCustomId,
   wizResumeCustomId,
@@ -239,7 +242,19 @@ describe("schema v2 to v3 migration", () => {
           FOREIGN KEY (drop_id) REFERENCES drops(id)
         );
         INSERT INTO drops (id, guild_id, channel_id, message_id, bottle_name, bottle_limit, max_per_person, status, created_by)
-        VALUES ('v2-drop', 'guild-1', 'ch-1', 'msg-1', 'Legacy Weller', 5, 2, 'open', 'mod-1');
+        VALUES
+          ('v2-drop-1', 'guild-1', 'ch-1', 'msg-1', 'Legacy Weller', 5, 2, 'open', 'mod-1'),
+          ('v2-drop-2', 'guild-1', 'ch-1', 'msg-2', 'Legacy Blantons', 3, NULL, 'closed', 'mod-1');
+        INSERT INTO signups (drop_id, user_id, joined_at, status, requested_qty, held_qty, pickup_status, removed_by, removed_at)
+        VALUES
+          ('v2-drop-1', 'u1', '2026-10-24T12:00:00.000Z', 'allocated', 2, 2, 'picked_up', NULL, NULL),
+          ('v2-drop-1', 'u2', '2026-10-24T12:00:01.000Z', 'waitlist', 2, 0, 'pending', NULL, NULL),
+          ('v2-drop-1', 'u3', '2026-10-24T12:00:02.000Z', 'removed', 1, 0, 'pending', 'mod-1', '2026-10-24T12:05:00.000Z'),
+          ('v2-drop-2', 'u4', '2026-10-24T11:00:00.000Z', 'allocated', 1, 1, 'pending', NULL, NULL);
+        INSERT INTO drop_events (drop_id, at, actor_id, actor_kind, kind, target_user_id, before_json, after_json)
+        VALUES
+          ('v2-drop-1', '2026-10-24T12:00:00.000Z', 'u1', 'member', 'signup', 'u1', NULL, '{"status":"allocated","requestedQty":2,"heldQty":2}'),
+          ('v2-drop-1', '2026-10-24T12:05:00.000Z', 'mod-1', 'mod', 'mod_remove', 'u3', '{"status":"waitlist","requestedQty":1,"heldQty":0}', '{"status":"removed","requestedQty":1,"heldQty":0}');
         PRAGMA user_version = 2;
       `);
       raw.close();
@@ -247,21 +262,44 @@ describe("schema v2 to v3 migration", () => {
       const store1 = new DropStore({ dataDir });
       expect(store1.db.query("PRAGMA user_version").get().user_version).toBe(SCHEMA_VERSION);
       expect(SCHEMA_VERSION).toBe(3);
-      const legacy = store1.getDrop("v2-drop");
-      expect(legacy).toMatchObject({
-        id: "v2-drop",
+      const legacy1 = store1.getDrop("v2-drop-1");
+      const legacy2 = store1.getDrop("v2-drop-2");
+      expect(legacy1).toMatchObject({
+        id: "v2-drop-1",
         bottleName: "Legacy Weller",
         imagePath: null,
         imageName: null,
       });
+      expect(legacy2).toMatchObject({
+        id: "v2-drop-2",
+        bottleName: "Legacy Blantons",
+        maxPerPerson: null,
+        status: "closed",
+        imagePath: null,
+        imageName: null,
+      });
+      expect(store1.listSignups("v2-drop-1")).toHaveLength(3);
+      expect(store1.listSignups("v2-drop-2")).toHaveLength(1);
+      expect(store1.listDropEvents("v2-drop-1")).toHaveLength(2);
       // Legacy drop without image renders without image URL
-      expect(buildDropEmbed(legacy).toJSON().image).toBeUndefined();
+      expect(buildDropEmbed(legacy1).toJSON().image).toBeUndefined();
       store1.close();
 
-      // Reopen is idempotent
+      // Reopen is idempotent and preserves all drops, signups, and drop_events
       const store2 = new DropStore({ dataDir });
       expect(store2.db.query("PRAGMA user_version").get().user_version).toBe(3);
-      expect(store2.getDrop("v2-drop").bottleName).toBe("Legacy Weller");
+      expect(store2.listDrops({ guildId: "guild-1" })).toHaveLength(2);
+      expect(store2.getSignup("v2-drop-1", "u1")).toMatchObject({
+        status: "allocated",
+        requestedQty: 2,
+        heldQty: 2,
+        pickupStatus: "picked_up",
+      });
+      expect(store2.getSignup("v2-drop-1", "u3")).toMatchObject({
+        status: "removed",
+        removedBy: "mod-1",
+      });
+      expect(store2.listDropEvents("v2-drop-1")).toHaveLength(2);
       store2.close();
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -296,7 +334,46 @@ describe("drop image validation and storage", () => {
     await expect(downloadAndValidateImage("http://127.0.0.1/secret.png")).rejects.toThrow(
       /not allowed/
     );
+    await expect(downloadAndValidateImage("http://[::ffff:127.0.0.1]/secret.png")).rejects.toThrow(
+      /not allowed/
+    );
+    expect(isBlockedIp("::ffff:7f00:1")).toBe(true);
+    expect(isBlockedIp("::ffff:10.0.0.5")).toBe(true);
+    expect(isBlockedIp("100.64.0.1")).toBe(true);
+    expect(isBlockedIp("93.184.216.34")).toBe(false);
     await expect(downloadAndValidateImage("ftp://example.com/a.png")).rejects.toThrow(/http/);
+
+    // Redirect to private IP is blocked
+    const redirectToPrivate = async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: "http://169.254.169.254/latest/meta-data" },
+      });
+    await expect(
+      downloadAndValidateImage("https://cdn.example.com/start.png", {
+        fetchImpl: redirectToPrivate,
+      })
+    ).rejects.toThrow(/not allowed/);
+
+    // Redirect loop exceeds max hops
+    const redirectLoop = async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://cdn.example.com/loop.png" },
+      });
+    await expect(
+      downloadAndValidateImage("https://cdn.example.com/loop.png", {
+        fetchImpl: redirectLoop,
+      })
+    ).rejects.toThrow(/too many redirects/);
+
+    // DNS resolving to private IP is blocked
+    await expect(
+      downloadAndValidateImage("https://rebind.example.com/a.png", {
+        fetchImpl: async () => new Response(TINY_PNG, { status: 200 }),
+        dnsLookup: async () => [{ address: "127.0.0.1", family: 4 }],
+      })
+    ).rejects.toThrow(/not allowed/);
   });
 
   test("stores image in dataDir/drop-images and survives store restart", () => {
@@ -433,10 +510,19 @@ describe("drop setup wizard end-to-end", () => {
       expect(publishBtn.label).toBe("Publish");
       expect(publishBtn.disabled).toBe(false);
 
-      // 8. Back navigates back to counts; Edit select opens pickup modal to fix close time
+      // 8. Back navigates back to counts view (not Preview!), and Preview button returns to Preview
       const backBtn = makeInteraction({ customId: wizBackCustomId(draft.id) });
       await command.button(backBtn);
       expect(store.getDraft(draft.id).step).toBe("counts");
+      const backView = lastReply(backBtn);
+      const backLabels = backView.components[0].toJSON().components.map((b) => b.label);
+      expect(backLabels).toEqual(["Continue: Counts", "Back", "Preview", "Cancel"]);
+      expect(backLabels).not.toContain("Publish");
+
+      const toPreviewBtn = makeInteraction({ customId: wizPreviewCustomId(draft.id) });
+      await command.button(toPreviewBtn);
+      expect(store.getDraft(draft.id).step).toBe("preview");
+      expect(lastReply(toPreviewBtn).components[1].toJSON().components[0].label).toBe("Publish");
 
       const editSelect = makeInteraction({
         customId: wizEditSelectCustomId(draft.id),
@@ -528,6 +614,94 @@ describe("drop setup wizard end-to-end", () => {
       expect(fresh.id).not.toBe(draft2.id);
       expect(fs.existsSync(resolveStoredImagePath(dataDir, saved2.imagePath))).toBe(false);
       expect(restartInt.modals[0].toJSON().custom_id).toBe(wizModalCustomId("basics", fresh.id));
+    } finally {
+      store.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  test("preserves valid sibling fields on modal validation error, protects publishing lock, and keeps committed post on post-commit error", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-wizard-guards-"));
+    const store = new DropStore({ dataDir });
+    const command = new Drop({ logger: silentLogger(), drops: store, config: {} });
+
+    try {
+      // 1. Validation error in Basics modal preserves valid bottleName and price
+      const draft = store.saveDraft({
+        guildId: "guild-1",
+        modId: "mod-1",
+        step: "basics",
+        fields: {},
+      });
+      const badBasics = makeInteraction({
+        customId: wizModalCustomId("basics", draft.id),
+        fields: {
+          bottle_name: "Weller Full Proof",
+          description: "   ",
+          price: "$59.99",
+        },
+      });
+      await command.modal(badBasics);
+      const afterBad = store.getDraft(draft.id);
+      expect(afterBad.step).toBe("basics");
+      expect(afterBad.fields.bottleName).toBe("Weller Full Proof");
+      expect(afterBad.fields.price).toBe("$59.99");
+      expect(lastReply(badBasics).content).toContain("Description is required");
+
+      // 2. While step === 'publishing', updateDraft, deleteDraft, Back, and Cancel are refused
+      const savedImg = saveImageBuffer(dataDir, "draft-lock", TINY_PNG, "png");
+      store.updateDraft(draft.id, {
+        step: "preview",
+        imagePath: savedImg.imagePath,
+        fields: {
+          bottleName: "Weller Full Proof",
+          description: "Bold wheat and vanilla.",
+          location: "Store A",
+          bottleLimit: 5,
+          maxPerPerson: 1,
+          imageName: savedImg.imageName,
+        },
+      });
+      const claim = store.claimDraftForPublish(draft.id, { guildId: "guild-1", modId: "mod-1" });
+      expect(claim.claimed).toBe(true);
+      expect(() => store.updateDraft(draft.id, { step: "counts" })).toThrow(DraftPublishingError);
+      expect(() => store.deleteDraft(draft.id)).toThrow(DraftPublishingError);
+
+      const backWhilePub = makeInteraction({ customId: wizBackCustomId(draft.id) });
+      await command.button(backWhilePub);
+      expect(lastReply(backWhilePub).content).toContain("currently being published");
+
+      const cancelWhilePub = makeInteraction({ customId: wizCancelCustomId(draft.id) });
+      await command.button(cancelWhilePub);
+      expect(lastReply(cancelWhilePub).content).toContain("currently being published");
+      expect(store.getDraft(draft.id).step).toBe("publishing");
+
+      // 3. Post-commit error (dropCloser.schedule throws) does NOT delete committed post or image
+      store.releaseDraftPublishClaim(draft.id, "preview");
+      let deletedPost = false;
+      const clientWithBadCloser = {
+        logger: silentLogger(),
+        drops: store,
+        config: {},
+        dropCloser: {
+          schedule: async () => {
+            throw new Error("scheduler hiccup");
+          },
+        },
+      };
+      const cmdWithBadCloser = new Drop(clientWithBadCloser);
+      const pubInt = makeInteraction({ customId: wizPublishCustomId(draft.id) });
+      pubInt.channel.send = async () => ({
+        id: "msg-committed",
+        delete: async () => {
+          deletedPost = true;
+        },
+      });
+      const publishedDrop = await cmdWithBadCloser.button(pubInt);
+      expect(publishedDrop.id).toBeTruthy();
+      expect(deletedPost).toBe(false);
+      expect(store.getDrop(publishedDrop.id).messageId).toBe("msg-committed");
+      expect(fs.existsSync(resolveStoredImagePath(dataDir, publishedDrop.imagePath))).toBe(true);
     } finally {
       store.close();
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -653,6 +827,30 @@ describe("/drop edit", () => {
       const editClosedBtn = makeInteraction({ customId: editOpenStepCustomId("basics", drop.id) });
       await command.button(editClosedBtn);
       expect(lastReply(editClosedBtn).content).toBe("Closed or canceled drops cannot be edited.");
+
+      // Legacy drop (maxPerPerson: null) with active sign-ups CAN raise bottleLimit via Counts edit
+      const legacyDrop = store.createDrop({
+        id: "drop-legacy-edit",
+        guildId: "guild-1",
+        channelId: "ch-1",
+        messageId: "msg-legacy",
+        bottleName: "Legacy Drop",
+        bottleLimit: 2,
+        maxPerPerson: null,
+        createdBy: "mod-1",
+      });
+      store.joinSignup(legacyDrop.id, "u1");
+      store.joinSignup(legacyDrop.id, "u2");
+      store.joinSignup(legacyDrop.id, "u3");
+      const editLegacyCounts = makeInteraction({
+        customId: editModalCustomId("counts", legacyDrop.id),
+        fields: { bottle_limit: "3", max_per_person: "1" },
+        channelEdits,
+      });
+      await command.modal(editLegacyCounts);
+      expect(store.getDrop(legacyDrop.id).bottleLimit).toBe(3);
+      expect(store.getDrop(legacyDrop.id).maxPerPerson).toBeNull();
+      expect(store.getSignup(legacyDrop.id, "u3").status).toBe("allocated");
     } finally {
       store.close();
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

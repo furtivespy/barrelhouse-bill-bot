@@ -65,6 +65,10 @@ function wizBackCustomId(draftId) {
   return `${WIZ_PREFIX}back:${draftId}`;
 }
 
+function wizPreviewCustomId(draftId) {
+  return `${WIZ_PREFIX}preview:${draftId}`;
+}
+
 function wizPublishCustomId(draftId) {
   return `${WIZ_PREFIX}publish:${draftId}`;
 }
@@ -104,7 +108,7 @@ function parseWizardButtonCustomId(customId) {
   }
   if (parts.length === 2) {
     const [action, draftId] = parts;
-    if (["resume", "restart", "back", "publish", "cancel"].includes(action) && draftId) {
+    if (["resume", "restart", "back", "preview", "publish", "cancel"].includes(action) && draftId) {
       return { action, draftId };
     }
   }
@@ -460,6 +464,55 @@ function parseCountsModal(interaction) {
   return { bottleLimit, maxPerPerson };
 }
 
+function extractValidPartialModalFields(step, interaction, { timeZone } = {}) {
+  const partial = {};
+  if (step === "basics") {
+    const rawBottle = readModalText(interaction, "bottle_name").trim();
+    if (rawBottle && rawBottle.length <= 100) {
+      partial.bottleName = rawBottle;
+    }
+    const rawDescription = readModalText(interaction, "description").trim();
+    if (rawDescription && rawDescription.length <= 600) {
+      partial.description = rawDescription;
+    }
+    const rawPrice = readModalText(interaction, "price").trim();
+    if (rawPrice.length <= 40) {
+      partial.price = rawPrice || null;
+    }
+  } else if (step === "pickup") {
+    const rawLocation = readModalText(interaction, "location").trim();
+    if (rawLocation && rawLocation.length <= 100) {
+      partial.location = rawLocation;
+    }
+    const rawCloseTime = readModalText(interaction, "close_time").trim();
+    try {
+      partial.closeTime = parseCloseTime(rawCloseTime, timeZone);
+    } catch {
+      // Invalid close time is omitted so the previous valid value stays intact.
+    }
+  } else if (step === "counts") {
+    const rawTotal = readModalText(interaction, "bottle_limit").trim();
+    if (/^[1-9]\d*$/.test(rawTotal)) {
+      const n = Number(rawTotal);
+      if (Number.isInteger(n) && n >= 1 && n <= 1000) {
+        partial.bottleLimit = n;
+      }
+    }
+    const rawMax = readModalText(interaction, "max_per_person").trim();
+    try {
+      if (rawMax) {
+        const parsedMax = optionalMaxPerPerson(rawMax, "Max per person");
+        if (parsedMax != null) {
+          partial.maxPerPerson = parsedMax;
+        }
+      }
+    } catch {
+      // Ignore invalid max per person.
+    }
+  }
+  return partial;
+}
+
 function draftToDropPreview(draft) {
   const fields = draft?.fields || {};
   const imageName =
@@ -584,7 +637,7 @@ function buildWizardStepPayload(
   if (error) lines.push(`❌ ${error}`);
   if (notice) lines.push(notice);
 
-  const isPreview = draft.step === "preview" || publishable;
+  const isPreview = draft.step === "preview";
   if (isPreview) {
     const previewDrop = draftToDropPreview(draft);
     const closeMs = previewDrop.closeTime ? Date.parse(previewDrop.closeTime) : Number.NaN;
@@ -657,6 +710,14 @@ function buildWizardStepPayload(
         .setCustomId(wizBackCustomId(draft.id))
         .setLabel("Back")
         .setStyle(ButtonStyle.Secondary)
+    );
+  }
+  if (publishable) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(wizPreviewCustomId(draft.id))
+        .setLabel("Preview")
+        .setStyle(ButtonStyle.Success)
     );
   }
   buttons.push(
@@ -736,6 +797,7 @@ export {
   wizRestartCustomId,
   wizOpenStepCustomId,
   wizBackCustomId,
+  wizPreviewCustomId,
   wizPublishCustomId,
   wizCancelCustomId,
   wizEditSelectCustomId,
@@ -757,6 +819,7 @@ export {
   extractPictureModalSource,
   parsePickupModal,
   parseCountsModal,
+  extractValidPartialModalFields,
   draftToDropPreview,
   buildResumePromptPayload,
   buildWizardStepPayload,

@@ -133,6 +133,11 @@ class DropLimitBelowHeldError extends DropValidationError {
     this.heldBottles = heldBottles;
   }
 }
+class DraftPublishingError extends DropValidationError {
+  constructor(options) {
+    super("This drop is currently being published.", options);
+  }
+}
 
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -763,7 +768,7 @@ class DropStore {
         patch.bottleLimit !== undefined
           ? optionalBottleLimit(patch.bottleLimit)
           : existing.bottleLimit;
-      const nextMaxPerPerson =
+      let nextMaxPerPerson =
         patch.maxPerPerson !== undefined
           ? optionalMaxPerPerson(patch.maxPerPerson)
           : existing.maxPerPerson;
@@ -775,9 +780,14 @@ class DropStore {
         }
       }
 
+      // Preserve legacy maxPerPerson === null when the mod submits the unchanged default of 1.
+      if (existing.maxPerPerson == null && nextMaxPerPerson === 1) {
+        nextMaxPerPerson = null;
+      }
+
       if (
         patch.maxPerPerson !== undefined &&
-        nextMaxPerPerson !== existing.maxPerPerson
+        (nextMaxPerPerson ?? 1) !== effectiveMaxPerPerson(existing)
       ) {
         const activeCount = Number(
           this.db
@@ -807,7 +817,8 @@ class DropStore {
       const allowedPatch = {};
       for (const field of editableFields) {
         if (patch[field] !== undefined) {
-          allowedPatch[field] = patch[field];
+          allowedPatch[field] =
+            field === "maxPerPerson" ? nextMaxPerPerson : patch[field];
         }
       }
 
@@ -966,6 +977,9 @@ class DropStore {
         this.db.query("DELETE FROM drop_drafts WHERE id = ?").run(existing.id);
         throw new DropNotFoundError(`draft expired: ${resolvedId}`);
       }
+      if (existing.step === "publishing") {
+        throw new DraftPublishingError();
+      }
 
       const nextStep =
         patch.step !== undefined ? oneOf(patch.step, DRAFT_STEPS, "step") : existing.step;
@@ -1001,6 +1015,9 @@ class DropStore {
         this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(resolvedId)
       );
       if (!existing) return null;
+      if (existing.step === "publishing") {
+        throw new DraftPublishingError();
+      }
       this.db.query("DELETE FROM drop_drafts WHERE id = ?").run(existing.id);
       return existing;
     });
@@ -1916,6 +1933,7 @@ export {
   DropAlreadySettledError,
   QuantityExceedsMaxError,
   DropLimitBelowHeldError,
+  DraftPublishingError,
   requiredText,
   optionalText,
   optionalBottleLimit,

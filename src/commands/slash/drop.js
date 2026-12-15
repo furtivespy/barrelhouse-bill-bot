@@ -6,6 +6,7 @@ import {
 } from "discord.js";
 import SlashCommand from "../../base/SlashCommand.js";
 import {
+  DraftPublishingError,
   DropAlreadySettledError,
   DropLimitBelowHeldError,
   DropNotFoundError,
@@ -70,6 +71,7 @@ import {
   buildStepModal,
   buildWizardStepPayload,
   extractPictureModalSource,
+  extractValidPartialModalFields,
   firstMissingStep,
   isDraftPublishable,
   missingDraftFields,
@@ -1101,6 +1103,15 @@ class Drop extends SlashCommand {
     }
     const { draft } = owned;
 
+    if (action === "publish") {
+      return this.handleWizardPublish(interaction, draft);
+    }
+
+    if (draft.step === "publishing") {
+      await replyPrivately(interaction, "This drop is currently being published.");
+      return;
+    }
+
     if (action === "resume") {
       await this.respondWizardView(
         interaction,
@@ -1110,7 +1121,16 @@ class Drop extends SlashCommand {
     }
 
     if (action === "restart") {
-      const deleted = store.deleteDraft(draft.id);
+      let deleted;
+      try {
+        deleted = store.deleteDraft(draft.id);
+      } catch (error) {
+        if (error instanceof DraftPublishingError) {
+          await replyPrivately(interaction, error.message);
+          return;
+        }
+        throw error;
+      }
       if (deleted?.imagePath) {
         deleteStoredImage(store.dataDir, deleted.imagePath);
       }
@@ -1146,7 +1166,44 @@ class Drop extends SlashCommand {
 
     if (action === "back") {
       const prevStep = previousWizardStep(draft.step);
-      const updated = store.updateDraft(draft.id, { step: prevStep });
+      let updated;
+      try {
+        updated = store.updateDraft(draft.id, { step: prevStep });
+      } catch (error) {
+        if (error instanceof DraftPublishingError) {
+          await replyPrivately(interaction, error.message);
+          return;
+        }
+        throw error;
+      }
+      await this.respondWizardView(
+        interaction,
+        buildWizardStepPayload(updated, { dataDir: store.dataDir })
+      );
+      return updated;
+    }
+
+    if (action === "preview") {
+      if (!isDraftPublishable(draft)) {
+        await this.respondWizardView(
+          interaction,
+          buildWizardStepPayload(draft, {
+            dataDir: store.dataDir,
+            error: `Complete all required fields before previewing: ${missingDraftFields(draft).join(", ")}.`,
+          })
+        );
+        return draft;
+      }
+      let updated;
+      try {
+        updated = store.updateDraft(draft.id, { step: "preview" });
+      } catch (error) {
+        if (error instanceof DraftPublishingError) {
+          await replyPrivately(interaction, error.message);
+          return;
+        }
+        throw error;
+      }
       await this.respondWizardView(
         interaction,
         buildWizardStepPayload(updated, { dataDir: store.dataDir })
@@ -1155,7 +1212,16 @@ class Drop extends SlashCommand {
     }
 
     if (action === "cancel") {
-      const deleted = store.deleteDraft(draft.id);
+      let deleted;
+      try {
+        deleted = store.deleteDraft(draft.id);
+      } catch (error) {
+        if (error instanceof DraftPublishingError) {
+          await replyPrivately(interaction, error.message);
+          return;
+        }
+        throw error;
+      }
       if (deleted?.imagePath) {
         deleteStoredImage(store.dataDir, deleted.imagePath);
       }
@@ -1165,10 +1231,6 @@ class Drop extends SlashCommand {
         components: [],
       });
       return deleted;
-    }
-
-    if (action === "publish") {
-      return this.handleWizardPublish(interaction, draft);
     }
   }
 
@@ -1298,41 +1360,12 @@ class Drop extends SlashCommand {
       return;
     }
 
+    let drop;
     try {
-      const { drop } = store.finalizePublishedDraft(draft.id, {
+      ({ drop } = store.finalizePublishedDraft(draft.id, {
         ...dropDraft,
         messageId: posted.id,
-      });
-      if (claimedDraft.imagePath && claimedDraft.imagePath !== finalizedImage.imagePath) {
-        deleteStoredImage(store.dataDir, claimedDraft.imagePath);
-      }
-
-      let scheduled;
-      if (typeof this.client?.dropCloser?.schedule === "function") {
-        scheduled = await this.client.dropCloser.schedule(drop);
-      }
-      const current = store.getDrop(drop.id) || drop;
-      const link = dropPostLink(interaction.guildId, targetChannelId, posted.id);
-      const linkSuffix = link ? ` ${link}` : "";
-
-      if (!isDropOpen(current)) {
-        let postedOk = scheduled?.postUpdated === true;
-        if (!postedOk) {
-          postedOk = await this.ensureCreatedDropSettled(posted, current);
-        }
-        const ack = postedOk
-          ? `Drop posted in <#${targetChannelId}> and closed (the close time was already past).${linkSuffix}`
-          : `The drop closed because the close time was already past, but the public post could not be updated. Try /drop close.${linkSuffix}`;
-        await tryReplyPrivately(interaction, ack, this.client?.logger);
-        return current;
-      }
-
-      await tryReplyPrivately(
-        interaction,
-        `Drop posted in <#${targetChannelId}>.${linkSuffix}`,
-        this.client?.logger
-      );
-      return current;
+      }));
     } catch (error) {
       this.client?.logger?.error(error, "drop publish save");
       deleteStoredImage(store.dataDir, finalizedImage.imagePath);
@@ -1347,7 +1380,44 @@ class Drop extends SlashCommand {
           ? error.message
           : "Could not save the drop. The post was removed and your draft was kept.";
       await tryReplyPrivately(interaction, message, this.client?.logger);
+      return;
     }
+
+    // DB commit succeeded: never roll back or delete the committed post/image below.
+    if (claimedDraft.imagePath && claimedDraft.imagePath !== finalizedImage.imagePath) {
+      deleteStoredImage(store.dataDir, claimedDraft.imagePath);
+    }
+
+    let scheduled;
+    if (typeof this.client?.dropCloser?.schedule === "function") {
+      try {
+        scheduled = await this.client.dropCloser.schedule(drop);
+      } catch (scheduleError) {
+        this.client?.logger?.error(scheduleError, "drop publish schedule");
+      }
+    }
+    const current = store.getDrop(drop.id) || drop;
+    const link = dropPostLink(interaction.guildId, targetChannelId, posted.id);
+    const linkSuffix = link ? ` ${link}` : "";
+
+    if (!isDropOpen(current)) {
+      let postedOk = scheduled?.postUpdated === true;
+      if (!postedOk) {
+        postedOk = await this.ensureCreatedDropSettled(posted, current);
+      }
+      const ack = postedOk
+        ? `Drop posted in <#${targetChannelId}> and closed (the close time was already past).${linkSuffix}`
+        : `The drop closed because the close time was already past, but the public post could not be updated. Try /drop close.${linkSuffix}`;
+      await tryReplyPrivately(interaction, ack, this.client?.logger);
+      return current;
+    }
+
+    await tryReplyPrivately(
+      interaction,
+      `Drop posted in <#${targetChannelId}>.${linkSuffix}`,
+      this.client?.logger
+    );
+    return current;
   }
 
   async handleEditButton(interaction, { step, dropId }) {
@@ -1414,9 +1484,7 @@ class Drop extends SlashCommand {
       return;
     }
 
-    if (step === "picture") {
-      await deferPrivately(interaction);
-    }
+    await deferPrivately(interaction);
 
     this.purgeExpiredDraftImages(store);
 
@@ -1426,40 +1494,72 @@ class Drop extends SlashCommand {
       return;
     }
     const { draft } = owned;
+    if (draft.step === "publishing") {
+      await replyPrivately(interaction, "This drop is currently being published.");
+      return;
+    }
 
+    let savedDraftImage = null;
     try {
-      let nextFields = { ...draft.fields };
-      let nextImagePath = draft.imagePath;
+      let nextFields;
+      let nextImagePath;
+      let previousImagePath = draft.imagePath;
 
-      if (step === "basics") {
-        const parsed = parseBasicsModal(interaction);
-        nextFields = { ...nextFields, ...parsed };
-      } else if (step === "picture") {
+      if (step === "picture") {
         const source = extractPictureModalSource(interaction);
-        const saved = await saveDraftImageFromSource(store.dataDir, draft.id, {
+        savedDraftImage = await saveDraftImageFromSource(store.dataDir, draft.id, {
           ...source,
           fetchImpl: this.client?.fetchImpl,
         });
-        if (draft.imagePath && draft.imagePath !== saved.imagePath) {
-          deleteStoredImage(store.dataDir, draft.imagePath);
+        // Re-read the latest draft after async download so concurrent edits/cancel/publish aren't clobbered.
+        const latestOwned = this.loadOwnedDraft(store, draftId, interaction);
+        if (!latestOwned.ok) {
+          deleteStoredImage(store.dataDir, savedDraftImage.imagePath);
+          await replyPrivately(interaction, latestOwned.message);
+          return;
         }
-        nextImagePath = saved.imagePath;
-        nextFields = { ...nextFields, imageName: saved.imageName };
-      } else if (step === "pickup") {
-        const parsed = parsePickupModal(interaction, { timeZone: this.botTimeZone() });
-        nextFields = { ...nextFields, ...parsed };
-      } else if (step === "counts") {
-        const parsed = parseCountsModal(interaction);
-        nextFields = { ...nextFields, ...parsed };
+        if (latestOwned.draft.step === "publishing") {
+          deleteStoredImage(store.dataDir, savedDraftImage.imagePath);
+          await replyPrivately(interaction, "This drop is currently being published.");
+          return;
+        }
+        previousImagePath = latestOwned.draft.imagePath;
+        nextFields = { ...latestOwned.draft.fields, imageName: savedDraftImage.imageName };
+        nextImagePath = savedDraftImage.imagePath;
+      } else {
+        nextFields = { ...draft.fields };
+        nextImagePath = draft.imagePath;
+        if (step === "basics") {
+          const parsed = parseBasicsModal(interaction);
+          nextFields = { ...nextFields, ...parsed };
+        } else if (step === "pickup") {
+          const parsed = parsePickupModal(interaction, { timeZone: this.botTimeZone() });
+          nextFields = { ...nextFields, ...parsed };
+        } else if (step === "counts") {
+          const parsed = parseCountsModal(interaction);
+          nextFields = { ...nextFields, ...parsed };
+        }
       }
 
       const candidate = { ...draft, fields: nextFields, imagePath: nextImagePath };
       const nextStep = nextWizardStepAfter(step, candidate);
-      const updated = store.updateDraft(draft.id, {
-        step: nextStep,
-        fields: nextFields,
-        imagePath: nextImagePath,
-      });
+      let updated;
+      try {
+        updated = store.updateDraft(draft.id, {
+          step: nextStep,
+          fields: nextFields,
+          imagePath: nextImagePath,
+        });
+      } catch (updateError) {
+        if (savedDraftImage?.imagePath) {
+          deleteStoredImage(store.dataDir, savedDraftImage.imagePath);
+        }
+        throw updateError;
+      }
+
+      if (savedDraftImage && previousImagePath && previousImagePath !== savedDraftImage.imagePath) {
+        deleteStoredImage(store.dataDir, previousImagePath);
+      }
 
       await replyPrivately(
         interaction,
@@ -1468,12 +1568,29 @@ class Drop extends SlashCommand {
       );
       return updated;
     } catch (error) {
+      if (error instanceof DraftPublishingError) {
+        await replyPrivately(interaction, error.message);
+        return;
+      }
       if (
         error instanceof DropCreateValidationError ||
         error instanceof DropImageError ||
         error instanceof DropValidationError
       ) {
-        const current = store.getDraft(draft.id) || draft;
+        let current = store.getDraft(draft.id) || draft;
+        if (step !== "picture" && current.step !== "publishing") {
+          const partial = extractValidPartialModalFields(step, interaction, {
+            timeZone: this.botTimeZone(),
+          });
+          try {
+            current = store.updateDraft(draft.id, {
+              step,
+              fields: { ...current.fields, ...partial },
+            });
+          } catch {
+            // Keep latest loaded draft if update fails.
+          }
+        }
         await replyPrivately(
           interaction,
           null,
@@ -1516,6 +1633,7 @@ class Drop extends SlashCommand {
     }
 
     let newSavedImage = null;
+    let result;
     try {
       let patch = {};
       if (step === "basics") {
@@ -1536,46 +1654,9 @@ class Drop extends SlashCommand {
         patch = parseCountsModal(interaction);
       }
 
-      const result = store.editDrop(existing.id, patch, {
+      result = store.editDrop(existing.id, patch, {
         actorId: interaction.user?.id,
       });
-
-      const pictureChanged = Boolean(newSavedImage);
-      const closeTimeChanged = result.previous.closeTime !== result.drop.closeTime;
-      if (closeTimeChanged) {
-        this.client?.dropCloser?.unschedule?.(result.drop.id);
-        if (result.drop.closeTime && typeof this.client?.dropCloser?.schedule === "function") {
-          await this.client.dropCloser.schedule(result.drop);
-        }
-      }
-
-      const current = store.getDrop(result.drop.id) || result.drop;
-      const postedOk = await this.updatePostedDrop(interaction, current, {
-        includeImage: pictureChanged,
-        replaceAttachments: pictureChanged,
-      });
-
-      if (
-        pictureChanged &&
-        result.previous.imagePath &&
-        result.previous.imagePath !== current.imagePath
-      ) {
-        deleteStoredImage(store.dataDir, result.previous.imagePath);
-      }
-
-      const notice = postedOk
-        ? "Drop updated."
-        : "Drop updated, but the public post could not be refreshed.";
-      await replyPrivately(
-        interaction,
-        null,
-        buildEditDropPayload(current, signupCountsForDrop(store, current), {
-          signups: store.listSignups(current.id),
-          dataDir: store.dataDir,
-          notice,
-        })
-      );
-      return result;
     } catch (error) {
       if (newSavedImage?.imagePath) {
         deleteStoredImage(store.dataDir, newSavedImage.imagePath);
@@ -1605,6 +1686,48 @@ class Drop extends SlashCommand {
       }
       throw error;
     }
+
+    // DB edit committed: never delete the newly committed image below.
+    const pictureChanged = Boolean(newSavedImage);
+    const closeTimeChanged = result.previous.closeTime !== result.drop.closeTime;
+    if (closeTimeChanged) {
+      this.client?.dropCloser?.unschedule?.(result.drop.id);
+      if (result.drop.closeTime && typeof this.client?.dropCloser?.schedule === "function") {
+        try {
+          await this.client.dropCloser.schedule(result.drop);
+        } catch (scheduleError) {
+          this.client?.logger?.error(scheduleError, "drop edit schedule");
+        }
+      }
+    }
+
+    const current = store.getDrop(result.drop.id) || result.drop;
+    const postedOk = await this.updatePostedDrop(interaction, current, {
+      includeImage: pictureChanged,
+      replaceAttachments: pictureChanged,
+    });
+
+    if (
+      pictureChanged &&
+      result.previous.imagePath &&
+      result.previous.imagePath !== current.imagePath
+    ) {
+      deleteStoredImage(store.dataDir, result.previous.imagePath);
+    }
+
+    const notice = postedOk
+      ? "Drop updated."
+      : "Drop updated, but the public post could not be refreshed.";
+    await replyPrivately(
+      interaction,
+      null,
+      buildEditDropPayload(current, signupCountsForDrop(store, current), {
+        signups: store.listSignups(current.id),
+        dataDir: store.dataDir,
+        notice,
+      })
+    );
+    return result;
   }
 
   async selectMenu(interaction) {
@@ -1622,6 +1745,10 @@ class Drop extends SlashCommand {
       const owned = this.loadOwnedDraft(store, wizDraftId, interaction);
       if (!owned.ok) {
         await replyPrivately(interaction, owned.message);
+        return;
+      }
+      if (owned.draft.step === "publishing") {
+        await replyPrivately(interaction, "This drop is currently being published.");
         return;
       }
       const step = interaction.values?.[0];
