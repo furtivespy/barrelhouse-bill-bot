@@ -72,6 +72,7 @@ function sampleParsed(overrides = {}) {
     price: null,
     location: null,
     bottleLimit: null,
+    maxPerPerson: 1,
     closeTime: null,
     ...overrides,
   };
@@ -102,6 +103,7 @@ describe("drop create option parsing", () => {
       price: "$59.99",
       location: "Liquor Barn New Circle",
       bottleLimit: 12,
+      maxPerPerson: 1,
       closeTime: null,
     });
   });
@@ -215,6 +217,7 @@ describe("drop create option parsing", () => {
       price: "$40",
       store: "Party Mart",
       limit: 4,
+      maxPerPerson: null,
       closeTime: "2026-10-24T18:00:00Z",
       description: "Caramel.",
     });
@@ -239,7 +242,13 @@ describe("drop embed and In button rendering", () => {
       { status: "waitlist" },
       { status: "removed" },
     ]);
-    expect(counts).toEqual({ allocated: 2, waitlisted: 1 });
+    expect(counts).toEqual({
+      allocated: 2,
+      waitlisted: 1,
+      allocatedBottles: 2,
+      requestedBottles: 3,
+      waitingBottles: 1,
+    });
     expect(formatSignupCounts({ ...counts, bottleLimit: 2 })).toBe("2/2 in, 1 waitlisted");
   });
 
@@ -433,6 +442,7 @@ describe("/drop create", () => {
       "price",
       "store",
       "limit",
+      "max_per_person",
       "close_time",
       "description",
     ]);
@@ -481,7 +491,11 @@ describe("/drop create", () => {
     expect(replies[0].embeds[0].toJSON().title).toBe("EH Taylor Small Batch");
     expect(replies[0].embeds[0].toJSON().fields).toEqual(
       expect.arrayContaining([
-        { name: "Sign-ups", value: "0/12 in, 0 waitlisted", inline: false },
+        {
+          name: "Sign-ups",
+          value: "0/12 bottles taken · max 1 per person · 0 waiting",
+          inline: false,
+        },
       ])
     );
     const button = replies[0].components[0].toJSON().components[0];

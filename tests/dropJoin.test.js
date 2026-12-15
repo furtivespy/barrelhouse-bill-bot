@@ -677,7 +677,7 @@ describe("In button handler", () => {
     const replies = [];
 
     await command.button({
-      customId: "drop:out:nope",
+      customId: "drop:unknown:nope",
       user: { id: "user-1" },
       reply: async (payload) => replies.push(payload),
     });

@@ -10,6 +10,8 @@ import {
   DropNotFoundError,
   DropNotOpenError,
   DropValidationError,
+  MAX_PER_PERSON_LIMIT,
+  QuantityExceedsMaxError,
   SignupNotFoundError,
 } from "../../db/drops.js";
 import {
@@ -32,15 +34,24 @@ import {
   DROP_COMMAND_NAME,
   DropCreateValidationError,
   buildDropMessage,
+  buildDropOutConfirmComponents,
+  buildQuantitySelectComponents,
   buildStoredDropMessage,
   editDropPost,
   formatDropClosedReply,
+  formatDropLockedReply,
   formatDropPostUpdateReply,
   formatDropSettleReply,
   formatJoinReply,
+  formatMemberStatusPrompt,
   isDropOpen,
   parseDropCreateInput,
   parseInButtonCustomId,
+  parseOutButtonCustomId,
+  parseOutCancelCustomId,
+  parseOutConfirmCustomId,
+  parsePickSelectCustomId,
+  parseQtyButtonCustomId,
   readCreateOptions,
 } from "../../util/dropPost.js";
 import { resolveTimeZone } from "../../util/timeZone.js";
@@ -182,6 +193,14 @@ class Drop extends SlashCommand {
               .setRequired(false)
               .setMinValue(1)
               .setMaxValue(1000)
+          )
+          .addIntegerOption((option) =>
+            option
+              .setName("max_per_person")
+              .setDescription("Max bottles per person (1-25, default 1)")
+              .setRequired(false)
+              .setMinValue(1)
+              .setMaxValue(MAX_PER_PERSON_LIMIT)
           )
           .addStringOption((option) =>
             option
@@ -367,7 +386,9 @@ class Drop extends SlashCommand {
     const payload = buildDropMessage(draft, {
       allocated: 0,
       waitlisted: 0,
+      allocatedBottles: 0,
       bottleLimit: draft.bottleLimit,
+      maxPerPerson: draft.maxPerPerson,
     });
 
     let posted;
@@ -729,7 +750,12 @@ class Drop extends SlashCommand {
   async updatePostedDrop(interaction, drop) {
     const store = this.client?.drops;
     const editPayload = async (target, payload) => {
-      if (typeof interaction?.message?.edit === "function") {
+      if (
+        typeof interaction?.message?.edit === "function" &&
+        (!target.messageId ||
+          !interaction.message.id ||
+          interaction.message.id === target.messageId)
+      ) {
         await interaction.message.edit(payload);
         return true;
       }
@@ -768,18 +794,16 @@ class Drop extends SlashCommand {
     }
   }
 
-  async button(interaction) {
-    const pickup = parsePickupButtonCustomId(interaction.customId);
-    if (pickup) {
-      return this.handlePickupButton(interaction, pickup);
-    }
+  signupPositionFor(store, dropId, userId) {
+    const signups = store.listSignups(dropId);
+    const current = signups.find((row) => row.userId === userId);
+    if (!current || current.status === "removed") return null;
+    const peers = signups.filter((row) => row.status === current.status);
+    const index = peers.findIndex((row) => row.userId === userId);
+    return index === -1 ? null : index + 1;
+  }
 
-    const dropId = parseInButtonCustomId(interaction.customId);
-    if (!dropId) {
-      await replyPrivately(interaction, "Unknown drop action.");
-      return;
-    }
-
+  async handleInButton(interaction, dropId) {
     if (!interaction.user?.id) {
       await replyPrivately(interaction, "Could not determine who pressed In.");
       return;
@@ -793,16 +817,272 @@ class Drop extends SlashCommand {
 
     await deferPrivately(interaction);
 
+    const drop = typeof store.getDrop === "function" ? store.getDrop(dropId) : undefined;
+    if (!drop) {
+      await replyPrivately(interaction, "That drop could not be found.");
+      return;
+    }
+    if (!isDropOpen(drop)) {
+      await replyPrivately(interaction, formatDropClosedReply(drop.status));
+      return;
+    }
+
+    // Legacy drop (maxPerPerson === null): keep exact one-bottle behavior.
+    if (drop.maxPerPerson == null) {
+      let result;
+      try {
+        result = store.joinSignup(dropId, interaction.user.id);
+      } catch (error) {
+        if (error instanceof DropNotFoundError) {
+          await replyPrivately(interaction, "That drop could not be found.");
+          return;
+        }
+        if (error instanceof DropNotOpenError) {
+          await replyPrivately(interaction, formatDropClosedReply(error.dropStatus));
+          return;
+        }
+        throw error;
+      }
+
+      await replyPrivately(interaction, formatJoinReply(result));
+      await this.updatePostedDrop(interaction, result.drop);
+      return result;
+    }
+
+    const existing = store.getSignup(drop.id, interaction.user.id);
+    if (existing && existing.status !== "removed") {
+      const position = this.signupPositionFor(store, drop.id, interaction.user.id);
+      await replyPrivately(interaction, formatMemberStatusPrompt(drop, existing, position), {
+        components: buildQuantitySelectComponents(drop.id, drop.maxPerPerson, {
+          currentQty: existing.requestedQty,
+          allowDropOut: true,
+        }),
+      });
+      return;
+    }
+
+    if (drop.maxPerPerson === 1) {
+      let result;
+      try {
+        result = store.joinSignup(drop.id, interaction.user.id, { quantity: 1 });
+      } catch (error) {
+        if (error instanceof DropNotFoundError) {
+          await replyPrivately(interaction, "That drop could not be found.");
+          return;
+        }
+        if (error instanceof DropNotOpenError) {
+          await replyPrivately(interaction, formatDropClosedReply(error.dropStatus));
+          return;
+        }
+        if (error instanceof QuantityExceedsMaxError || error instanceof DropValidationError) {
+          await replyPrivately(interaction, error.message);
+          return;
+        }
+        throw error;
+      }
+
+      await replyPrivately(interaction, formatJoinReply(result));
+      await this.updatePostedDrop(interaction, result.drop);
+      return result;
+    }
+
+    await replyPrivately(
+      interaction,
+      `How many bottles of **${drop.bottleName}** do you want? (Max ${drop.maxPerPerson} per person)`,
+      {
+        components: buildQuantitySelectComponents(drop.id, drop.maxPerPerson),
+      }
+    );
+  }
+
+  async handleQtyButton(interaction, dropId) {
+    if (!interaction.user?.id) {
+      await replyPrivately(interaction, "Could not determine who pressed Change quantity.");
+      return;
+    }
+
+    const store = this.client?.drops;
+    if (!store || typeof store.getDrop !== "function") {
+      await replyPrivately(interaction, "Drop storage is not available.");
+      return;
+    }
+
+    await deferPrivately(interaction);
+
+    const drop = store.getDrop(dropId);
+    if (!drop) {
+      await replyPrivately(interaction, "That drop could not be found.");
+      return;
+    }
+    if (!isDropOpen(drop)) {
+      await replyPrivately(interaction, formatDropLockedReply());
+      return;
+    }
+
+    const existing = store.getSignup(drop.id, interaction.user.id);
+    if (!existing || existing.status === "removed") {
+      await replyPrivately(interaction, "You're not signed up for this drop. Press **In** to join.");
+      return;
+    }
+
+    const position = this.signupPositionFor(store, drop.id, interaction.user.id);
+    await replyPrivately(interaction, formatMemberStatusPrompt(drop, existing, position), {
+      components: buildQuantitySelectComponents(drop.id, drop.maxPerPerson ?? 1, {
+        currentQty: existing.requestedQty,
+        allowDropOut: true,
+      }),
+    });
+  }
+
+  async handleOutButton(interaction, dropId) {
+    if (!interaction.user?.id) {
+      await replyPrivately(interaction, "Could not determine who pressed Drop out.");
+      return;
+    }
+
+    const store = this.client?.drops;
+    if (!store || typeof store.getDrop !== "function") {
+      await replyPrivately(interaction, "Drop storage is not available.");
+      return;
+    }
+
+    await deferPrivately(interaction);
+
+    const drop = store.getDrop(dropId);
+    if (!drop) {
+      await replyPrivately(interaction, "That drop could not be found.");
+      return;
+    }
+    if (!isDropOpen(drop)) {
+      await replyPrivately(interaction, formatDropLockedReply());
+      return;
+    }
+
+    const existing = store.getSignup(drop.id, interaction.user.id);
+    if (!existing || existing.status === "removed") {
+      await replyPrivately(interaction, "You're not signed up for this drop. Press **In** to join.");
+      return;
+    }
+
+    await replyPrivately(interaction, "Drop out of this drop?", {
+      components: buildDropOutConfirmComponents(drop.id),
+    });
+  }
+
+  async handleOutConfirmButton(interaction, dropId) {
+    if (!interaction.user?.id) {
+      await replyPrivately(interaction, "Could not determine who pressed Confirm.");
+      return;
+    }
+
+    const store = this.client?.drops;
+    if (!store || typeof store.dropOutSignup !== "function") {
+      await replyPrivately(interaction, "Drop storage is not available.");
+      return;
+    }
+
+    await deferPrivately(interaction);
+
     let result;
     try {
-      result = store.joinSignup(dropId, interaction.user.id);
+      result = store.dropOutSignup(dropId, interaction.user.id);
     } catch (error) {
       if (error instanceof DropNotFoundError) {
         await replyPrivately(interaction, "That drop could not be found.");
         return;
       }
       if (error instanceof DropNotOpenError) {
-        await replyPrivately(interaction, formatDropClosedReply(error.dropStatus));
+        await replyPrivately(interaction, formatDropLockedReply());
+        return;
+      }
+      throw error;
+    }
+
+    if (result.alreadyRemoved) {
+      await replyPrivately(interaction, "You're not signed up for this drop.");
+      return result;
+    }
+
+    await replyPrivately(interaction, "You've dropped out. Your bottles went back to the drop.");
+    await this.updatePostedDrop(interaction, result.drop);
+    return result;
+  }
+
+  async handleOutCancelButton(interaction) {
+    await replyPrivately(interaction, "Kept your spot in this drop.");
+  }
+
+  async selectMenu(interaction) {
+    const dropId = parsePickSelectCustomId(interaction.customId);
+    if (!dropId) {
+      await replyPrivately(interaction, "Unknown drop action.");
+      return;
+    }
+
+    if (!interaction.user?.id) {
+      await replyPrivately(interaction, "Could not determine who chose a quantity.");
+      return;
+    }
+
+    const store = this.client?.drops;
+    if (!store || typeof store.getDrop !== "function") {
+      await replyPrivately(interaction, "Drop storage is not available.");
+      return;
+    }
+
+    await deferPrivately(interaction);
+
+    const rawValue = interaction.values?.[0];
+    const quantity = Number(rawValue);
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      await replyPrivately(interaction, "Choose a valid quantity.");
+      return;
+    }
+
+    const drop = store.getDrop(dropId);
+    if (!drop) {
+      await replyPrivately(interaction, "That drop could not be found.");
+      return;
+    }
+    if (!isDropOpen(drop)) {
+      await replyPrivately(interaction, formatDropLockedReply());
+      return;
+    }
+
+    if (quantity === 0) {
+      const existing = store.getSignup(drop.id, interaction.user.id);
+      if (!existing || existing.status === "removed") {
+        await replyPrivately(
+          interaction,
+          "You're not signed up for this drop. Press **In** to join."
+        );
+        return;
+      }
+      await replyPrivately(interaction, "Drop out of this drop?", {
+        components: buildDropOutConfirmComponents(drop.id),
+      });
+      return;
+    }
+
+    let result;
+    try {
+      const existing = store.getSignup(drop.id, interaction.user.id);
+      if (existing && existing.status !== "removed") {
+        result = store.setSignupQuantity(drop.id, interaction.user.id, quantity);
+      } else {
+        result = store.joinSignup(drop.id, interaction.user.id, { quantity });
+      }
+    } catch (error) {
+      if (error instanceof DropNotFoundError) {
+        await replyPrivately(interaction, "That drop could not be found.");
+        return;
+      }
+      if (error instanceof DropNotOpenError) {
+        await replyPrivately(interaction, formatDropLockedReply());
+        return;
+      }
+      if (error instanceof QuantityExceedsMaxError || error instanceof DropValidationError) {
+        await replyPrivately(interaction, error.message);
         return;
       }
       throw error;
@@ -811,6 +1091,40 @@ class Drop extends SlashCommand {
     await replyPrivately(interaction, formatJoinReply(result));
     await this.updatePostedDrop(interaction, result.drop);
     return result;
+  }
+
+  async button(interaction) {
+    const pickup = parsePickupButtonCustomId(interaction.customId);
+    if (pickup) {
+      return this.handlePickupButton(interaction, pickup);
+    }
+
+    const inDropId = parseInButtonCustomId(interaction.customId);
+    if (inDropId) {
+      return this.handleInButton(interaction, inDropId);
+    }
+
+    const qtyDropId = parseQtyButtonCustomId(interaction.customId);
+    if (qtyDropId) {
+      return this.handleQtyButton(interaction, qtyDropId);
+    }
+
+    const outDropId = parseOutButtonCustomId(interaction.customId);
+    if (outDropId) {
+      return this.handleOutButton(interaction, outDropId);
+    }
+
+    const outConfirmDropId = parseOutConfirmCustomId(interaction.customId);
+    if (outConfirmDropId) {
+      return this.handleOutConfirmButton(interaction, outConfirmDropId);
+    }
+
+    const outCancelDropId = parseOutCancelCustomId(interaction.customId);
+    if (outCancelDropId) {
+      return this.handleOutCancelButton(interaction);
+    }
+
+    await replyPrivately(interaction, "Unknown drop action.");
   }
 }
 

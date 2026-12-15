@@ -282,7 +282,8 @@ async function createSession(base = {}, sharedResults = []) {
       isChatInputCommand: () => kind === "command",
       isButton: () => kind === "button",
       isAutocomplete: () => kind === "autocomplete",
-      isAnySelectMenu: () => false,
+      isAnySelectMenu: () => kind === "selectMenu",
+      isStringSelectMenu: () => kind === "selectMenu",
       isModalSubmit: () => false,
       async deferReply(opts) {
         interaction.deferred = true;
@@ -362,6 +363,18 @@ async function createSession(base = {}, sharedResults = []) {
         userId: options.userId,
         extra: {
           customId,
+          message: targetMsg,
+        },
+      });
+    },
+    selectMenu(customId, options = {}) {
+      const targetMsg = options.messageId ? messages.get(options.messageId) : undefined;
+      return dispatch("selectMenu", `select ${customId}`, {
+        actor: options.actor,
+        userId: options.userId,
+        extra: {
+          customId,
+          values: options.values || [],
           message: targetMsg,
         },
       });

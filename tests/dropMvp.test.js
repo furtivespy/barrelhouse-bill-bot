@@ -604,14 +604,18 @@ describe("MVP mod role and drop channel integration", () => {
       expect(presses.every((b) => b.defers[0]?.flags === MessageFlags.Ephemeral)).toBe(true);
       expect(presses.every((b) => b.dmCalls.length === 0)).toBe(true);
 
-      // 3. Duplicate presses are blocked (no extra rows, same position returned)
+      // 3. Pressing In again while already signed up shows the Change quantity picker without adding a row
       const dupAllocated = harness.makeButtonInteraction({ customId, userId: "user-1" });
       await routeInteraction(harness.client, dupAllocated);
-      expect(lastPrivateReply(dupAllocated).content).toBe("You're in (#1)");
+      expect(lastPrivateReply(dupAllocated).content).toContain("You're currently in for 1 bottle (#1).");
+      expect(lastPrivateReply(dupAllocated).components).toHaveLength(1);
 
       const dupWaitlisted = harness.makeButtonInteraction({ customId, userId: "user-3" });
       await routeInteraction(harness.client, dupWaitlisted);
-      expect(lastPrivateReply(dupWaitlisted).content).toBe("Waitlisted (#1)");
+      expect(lastPrivateReply(dupWaitlisted).content).toContain(
+        "You're currently waitlisted for 1 bottle (holding 0, #1)."
+      );
+      expect(lastPrivateReply(dupWaitlisted).components).toHaveLength(1);
       expect(harness.drops.listSignups(drop.id)).toHaveLength(4);
 
       // 4. Mod removes user-1 from #mod-chat -> user-3 moves up from waitlist in first-come order
@@ -646,7 +650,7 @@ describe("MVP mod role and drop channel integration", () => {
       const allocatedField = finalEdit.embeds[0]
         .toJSON()
         .fields.find((f) => f.name === "Allocated");
-      expect(allocatedField.value).toBe("1. <@user-2>\n2. <@user-3>");
+      expect(allocatedField.value).toBe("1. <@user-2> ×1\n2. <@user-3> ×1");
       expect(finalEdit.components[0].toJSON().components[0].disabled).toBe(true);
     } finally {
       harness.close();

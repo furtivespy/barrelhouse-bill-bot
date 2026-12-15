@@ -28,30 +28,33 @@ Server administrators configure two per-server settings with `/settings`:
 ### 1. Post the drop
 
 ```text
-/drop create bottle:"Blanton's Single Barrel" price:"$69.99" store:"Liquor Barn" limit:6 close_time:"2026-11-30 18:00" description:"Single barrel pick."
+/drop create bottle:"Blanton's Single Barrel" price:"$69.99" store:"Liquor Barn" limit:12 max_per_person:2 close_time:"2026-11-30 18:00" description:"Single barrel pick."
 ```
 
 - `bottle` is required; all other options are optional.
-- Omit `limit` for an unlimited drop, or set a number to cap allocated bottles and automatically waitlist everyone after.
+- Omit `limit` for an unlimited drop, or set a number to cap total allocated bottles and waitlist unfilled requests.
+- `max_per_person` sets how many bottles each member can request (1–25, default 1).
 - `close_time` accepts `YYYY-MM-DD HH:MM` in the bot's configured timezone (default `America/New_York`) or an ISO 8601 timestamp with `Z`/offset. Auto-close timers survive bot restarts.
 
 ### 2. Members sign up
 
-Members click the **In** button on the drop post:
-- Bottles are allocated first-come, first-served up to `limit`; additional sign-ups join the waitlist in order.
-- Pressing **In** again does not create a duplicate — it privately repeats the member's current spot (`You're in (#2)` or `Waitlisted (#1)`).
+Members use the buttons on the drop post while it is open:
+- **In**: if `max_per_person` is 1, signs them up for 1 immediately; if `max_per_person` is greater than 1, opens a private quantity picker (1..max). Pressing **In** while already signed up opens the **Change quantity** picker with their current status.
+- **Change quantity**: lets signed-up members raise (up to `max_per_person`) or lower (down to 1, or pick 0 to confirm dropping out) without losing their place in line.
+- **Drop out**: asks for private confirmation (**Confirm** / **Keep me in**), then releases all of their bottles.
+- Partial fills are allowed (e.g. asking for 3 when 1 bottle is left gives 1 and waitlists 2). When bottles free up from a lower, drop-out, or mod removal, they are redistributed **breadth-first** in sign-up order (everyone gets their first bottle before anyone gets a second).
 - All sign-up confirmations and mod replies are **private (ephemeral)** in-channel. Barrelhouse Bill does not send DMs.
 
 ### 3. Manage the roster
 
 All mod commands accept an optional `drop` argument (with autocomplete). If you omit `drop`, the bot checks the current channel first, then your server's configured `dropChannel`.
 
-- **View the full list:** `/drop list` — privately shows the numbered Allocated list and Waitlist, plus quick **Picked up** and **No-show** buttons for the first 5 allocated members.
-- **Remove someone:** `/drop remove user:@member` — removes them from the drop. While the drop is open, removing an allocated member automatically moves the next waitlisted person up.
+- **View the full list:** `/drop list` — privately shows the numbered Allocated list and Waitlist with per-member quantities (e.g. `×2` or `×1 of 3` when partially filled), plus quick **Picked up** and **No-show** buttons for the first 5 allocated members.
+- **Remove someone:** `/drop remove user:@member` — removes them from the drop. While the drop is open, removing an allocated member releases all of their bottles and redistributes them breadth-first.
 - **Mark pickups:** click the buttons on `/drop list`, or run `/drop pickup user:@member status:<Picked up | No-show | Pending>`.
-- **Export a CSV:** `/drop export` — downloads a private CSV of allocated, waitlisted, and removed entries.
+- **Export a CSV:** `/drop export` — downloads a private CSV of allocated, waitlisted, and removed entries including `requested_qty` and `held_qty`.
 
 ### 4. Close or cancel the drop
 
-- **Close:** `/drop close` — disables the **In** button and posts the final allocated list on the drop message. (Happens automatically if `close_time` was set.)
-- **Cancel:** `/drop cancel` — cancels the drop and disables **In** without posting an allocated list.
+- **Close:** `/drop close` — disables the drop buttons and posts the final allocated list with quantities on the drop message. (Happens automatically if `close_time` was set.)
+- **Cancel:** `/drop cancel` — cancels the drop and disables the buttons without posting an allocated list.
