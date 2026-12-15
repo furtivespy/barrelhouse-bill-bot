@@ -243,7 +243,7 @@ describe("schema v1 to v2 migration", () => {
 
       // Second open is idempotent and preserves every row
       const store2 = new DropStore({ dataDir });
-      expect(store2.db.query("PRAGMA user_version").get().user_version).toBe(2);
+      expect(store2.db.query("PRAGMA user_version").get().user_version).toBe(SCHEMA_VERSION);
       expect(store2.listSignups("legacy-1")).toHaveLength(3);
       expect(store2.getSignup("legacy-1", "u1").heldQty).toBe(1);
       store2.close();
