@@ -94,6 +94,11 @@ function createOptionBag(options = {}) {
     getBoolean(name) {
       return options.booleans?.[name] ?? null;
     },
+    getRole(name) {
+      const value = options.roles?.[name];
+      if (!value) return null;
+      return typeof value === "string" ? { id: value, name: value } : value;
+    },
     getUser(name) {
       const value = options.users?.[name];
       if (!value) return null;
@@ -290,6 +295,14 @@ async function createSession(base = {}, sharedResults = []) {
         interaction.replied = true;
         const json = typeof modal?.toJSON === "function" ? modal.toJSON() : modal;
         modals.push({ customId: json?.custom_id, title: json?.title });
+        replies.push({
+          kind: "modal",
+          text: json?.title ?? null,
+          embeds: [],
+          visibility: "ephemeral",
+          components: json?.components?.length ?? 0,
+          files: 0,
+        });
         return modal;
       },
       async deferReply(opts) {

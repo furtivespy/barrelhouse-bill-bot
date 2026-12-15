@@ -123,6 +123,14 @@ class QuantityExceedsMaxError extends DropValidationError {
     this.maxPerPerson = maxPerPerson;
   }
 }
+class LegacyDropError extends DropValidationError {
+  constructor(
+    message = "Cannot change max per person on a legacy drop. Legacy drops are one per person.",
+    options
+  ) {
+    super(message, options);
+  }
+}
 class DropLimitBelowHeldError extends DropValidationError {
   constructor(requestedLimit, heldBottles, options) {
     super(
@@ -192,9 +200,7 @@ function optionalBottleLimit(value, field = "bottleLimit") {
   return limit;
 }
 
-function optionalMaxPerPerson(value, field = "maxPerPerson") {
-  const message = `${field} must be an integer between 1 and ${MAX_PER_PERSON_LIMIT} or omitted`;
-  if (value == null || value === "") return null;
+function parseMaxPerPersonValue(value, message) {
   if (typeof value === "boolean") {
     throw new DropValidationError(message);
   }
@@ -216,6 +222,20 @@ function optionalMaxPerPerson(value, field = "maxPerPerson") {
     throw new DropValidationError(message);
   }
   return limit;
+}
+
+function optionalMaxPerPerson(value, field = "maxPerPerson") {
+  const message = `${field} must be an integer between 1 and ${MAX_PER_PERSON_LIMIT} or omitted`;
+  if (value == null || value === "") return null;
+  return parseMaxPerPersonValue(value, message);
+}
+
+function requiredMaxPerPerson(value, field = "maxPerPerson") {
+  const message = `${field} must be an integer between 1 and ${MAX_PER_PERSON_LIMIT}`;
+  if (value == null || value === "") {
+    throw new DropValidationError(message);
+  }
+  return parseMaxPerPersonValue(value, message);
 }
 
 function requiredQuantity(value, field = "quantity") {
@@ -1111,9 +1131,21 @@ class DropStore {
     });
   }
 
-  setDropStatus(id, status) {
+  setDropStatus(id, status, options = {}) {
     const resolved = oneOf(status, ["closed", "canceled"], "status");
     const dropId = requiredText(id, "id");
+    if (!isPlainObject(options)) {
+      throw new DropValidationError("status options must be an object");
+    }
+    const actorId = optionalText(options.actorId, "actorId");
+    const actorKind =
+      options.actorKind !== undefined
+        ? oneOf(options.actorKind, EVENT_ACTOR_KINDS, "actorKind")
+        : actorId
+          ? "mod"
+          : "system";
+    const atOption =
+      options.at !== undefined ? optionalTimestamp(options.at, "at") : null;
 
     return runImmediate(this.db, () => {
       const drop = this.getDrop(dropId);
@@ -1135,9 +1167,107 @@ class DropStore {
 
       const updated = this.updateDrop(drop.id, { status: resolved });
       const signups = this.listSignups(updated.id);
+      const counts = signupCountsFromRows(signups, updated.bottleLimit, updated.maxPerPerson);
+      this.recordEvent({
+        dropId: updated.id,
+        at: atOption || new Date().toISOString(),
+        actorId,
+        actorKind,
+        kind: resolved === "closed" ? "lock" : "cancel",
+        targetUserId: null,
+        before: { status: drop.status },
+        after: {
+          status: resolved,
+          allocatedBottles: counts.allocatedBottles ?? counts.allocated,
+          allocatedUsers: counts.allocated,
+        },
+      });
       return {
         drop: updated,
         alreadySettled: false,
+        signups,
+        counts,
+      };
+    });
+  }
+
+  setMaxPerPerson(dropId, newMax, options = {}) {
+    const resolvedDropId = requiredText(dropId, "dropId");
+    const resolvedMax = requiredMaxPerPerson(newMax, "max_per_person");
+    if (!isPlainObject(options)) {
+      throw new DropValidationError("max options must be an object");
+    }
+    const actorId = optionalText(options.actorId, "actorId");
+    const announced = Boolean(options.announced);
+    const atOption =
+      options.at !== undefined ? optionalTimestamp(options.at, "at") : null;
+
+    return runImmediate(this.db, () => {
+      const drop = this.getDrop(resolvedDropId);
+      if (!drop) {
+        throw new DropNotFoundError(`drop not found: ${resolvedDropId}`);
+      }
+      if (drop.status !== "open") {
+        throw new DropNotOpenError(drop.status);
+      }
+      if (drop.maxPerPerson == null) {
+        throw new LegacyDropError();
+      }
+
+      const previousMax = drop.maxPerPerson;
+      if (previousMax === resolvedMax) {
+        const signups = this.listSignups(drop.id);
+        return {
+          drop,
+          previousMax,
+          newMax: resolvedMax,
+          changed: false,
+          direction: "none",
+          heldAboveNewMax: [],
+          eventId: null,
+          signups,
+          counts: signupCountsFromRows(signups, drop.bottleLimit, drop.maxPerPerson),
+        };
+      }
+
+      const updated = this.updateDrop(drop.id, { maxPerPerson: resolvedMax });
+      const direction = resolvedMax > previousMax ? "raise" : "lower";
+      if (direction === "lower") {
+        for (const row of this.listSignups(updated.id)) {
+          if (row.status === "removed") continue;
+          const clampedReq = Math.max(row.heldQty, resolvedMax);
+          if (row.requestedQty > clampedReq) {
+            this.updateSignup(updated.id, row.userId, { requestedQty: clampedReq });
+          }
+        }
+      }
+      const signups = this.listSignups(updated.id);
+      const heldAboveNewMax = signups.filter(
+        (row) => row.status !== "removed" && row.heldQty > resolvedMax
+      );
+      const eventId = this.recordEvent({
+        dropId: updated.id,
+        at: atOption || new Date().toISOString(),
+        actorId,
+        actorKind: "mod",
+        kind: "max_change",
+        targetUserId: null,
+        before: { maxPerPerson: previousMax },
+        after: {
+          maxPerPerson: resolvedMax,
+          direction,
+          announced: direction === "raise" && announced,
+        },
+      });
+
+      return {
+        drop: updated,
+        previousMax,
+        newMax: resolvedMax,
+        changed: true,
+        direction,
+        heldAboveNewMax,
+        eventId,
         signups,
         counts: signupCountsFromRows(signups, updated.bottleLimit, updated.maxPerPerson),
       };
@@ -1228,7 +1358,7 @@ class DropStore {
     const resolvedKind = requiredText(kind, "kind");
     const resolvedAt = optionalTimestamp(at, "at") || new Date().toISOString();
 
-    this.db
+    const result = this.db
       .query(
         `INSERT INTO drop_events (
           drop_id, at, actor_id, actor_kind, kind, target_user_id, before_json, after_json
@@ -1244,6 +1374,17 @@ class DropStore {
         before == null ? null : JSON.stringify(before),
         after == null ? null : JSON.stringify(after)
       );
+    return Number(result.lastInsertRowid);
+  }
+
+  updateDropEventAfter(eventId, after) {
+    const id = Number(eventId);
+    if (!Number.isInteger(id) || id < 1) {
+      throw new DropValidationError("eventId must be a positive integer");
+    }
+    this.db
+      .query("UPDATE drop_events SET after_json = ? WHERE id = ?")
+      .run(after == null ? null : JSON.stringify(after), id);
   }
 
   listDropEvents(dropId) {
@@ -1254,24 +1395,40 @@ class DropStore {
     return rows.map(mapDropEvent);
   }
 
+  getLatestMaxChange(dropId) {
+    const resolvedDropId = requiredText(dropId, "dropId");
+    const row = this.db
+      .query(
+        "SELECT * FROM drop_events WHERE drop_id = ? AND kind = 'max_change' ORDER BY id DESC LIMIT 1"
+      )
+      .get(resolvedDropId);
+    return mapDropEvent(row) ?? null;
+  }
+
   // Assumes the caller already holds a write transaction (BEGIN IMMEDIATE).
   // Distributes any free bottles breadth-first in joined_at/rowid order without
-  // taking held bottles away from anyone else.
+  // taking held bottles away from anyone else, capping new fills at the current max.
   redistribute(drop) {
     if (drop.status !== "open") {
       return [];
     }
 
+    const currentMax = effectiveMaxPerPerson(drop);
     const active = this.listSignups(drop.id).filter((row) => row.status !== "removed");
-    const state = active.map((row) => ({
-      row,
-      requestedQty: row.requestedQty,
-      heldQty: Math.min(row.heldQty, row.requestedQty),
-    }));
+    const state = active.map((row) => {
+      const heldQty = Math.min(row.heldQty, row.requestedQty);
+      const targetQty = Math.max(heldQty, Math.min(row.requestedQty, currentMax));
+      return {
+        row,
+        requestedQty: row.requestedQty,
+        targetQty,
+        heldQty,
+      };
+    });
 
     if (drop.bottleLimit == null) {
       for (const entry of state) {
-        entry.heldQty = entry.requestedQty;
+        entry.heldQty = entry.targetQty;
       }
     } else {
       let totalHeld = 0;
@@ -1283,7 +1440,7 @@ class DropStore {
       while (free > 0) {
         let minHeld = Infinity;
         for (const entry of state) {
-          if (entry.heldQty < entry.requestedQty && entry.heldQty < minHeld) {
+          if (entry.heldQty < entry.targetQty && entry.heldQty < minHeld) {
             minHeld = entry.heldQty;
           }
         }
@@ -1292,7 +1449,7 @@ class DropStore {
         const targetLevel = minHeld + 1;
         for (const entry of state) {
           if (free <= 0) break;
-          if (entry.heldQty < targetLevel && entry.requestedQty >= targetLevel) {
+          if (entry.heldQty < targetLevel && entry.targetQty >= targetLevel) {
             entry.heldQty += 1;
             free -= 1;
           }
@@ -1532,7 +1689,10 @@ class DropStore {
         throw new SignupNotFoundError(`signup not found: ${drop.id}/${resolvedUserId}`);
       }
 
-      if (existing.requestedQty === resolvedQty) {
+      if (
+        existing.requestedQty === resolvedQty &&
+        (existing.heldQty >= Math.min(existing.requestedQty, max) || !this.hasAllocationRoom(drop))
+      ) {
         const signups = this.listSignups(drop.id);
         return {
           drop,
@@ -1662,8 +1822,25 @@ class DropStore {
       pickupStatus: "pending",
       joinedAt,
     });
-    this.redistribute(drop);
-    return this.getSignup(drop.id, userId);
+    const redistributed = this.redistribute(drop);
+    return { signup: this.getSignup(drop.id, userId), redistributed };
+  }
+
+  recordOtherRedistributions(dropId, at, actorUserId, changes) {
+    const otherChanges = changes.filter((c) => c.userId !== actorUserId);
+    if (otherChanges.length > 0) {
+      this.recordEvent({
+        dropId,
+        at,
+        actorId: null,
+        actorKind: "system",
+        kind: "redistribute",
+        targetUserId: null,
+        before: otherChanges.map((c) => ({ userId: c.userId, ...c.before })),
+        after: otherChanges.map((c) => ({ userId: c.userId, ...c.after })),
+      });
+    }
+    return otherChanges;
   }
 
   joinOutcome(drop, signup, created) {
@@ -1748,7 +1925,12 @@ class DropStore {
 
       const at = joinedAt || new Date().toISOString();
       if (existing?.status === "removed") {
-        const rejoined = this.rejoinRemovedSignup(drop, resolvedUserId, at, quantity);
+        const { signup: rejoined, redistributed } = this.rejoinRemovedSignup(
+          drop,
+          resolvedUserId,
+          at,
+          quantity
+        );
         this.recordEvent({
           dropId: drop.id,
           at,
@@ -1759,6 +1941,7 @@ class DropStore {
           before: signupEventSnapshot(existing),
           after: signupEventSnapshot(rejoined),
         });
+        this.recordOtherRedistributions(drop.id, at, resolvedUserId, redistributed);
         return this.joinOutcome(drop, rejoined, true);
       }
 
@@ -1774,7 +1957,7 @@ class DropStore {
           removedBy: null,
           removedAt: null,
         });
-        this.redistribute(drop);
+        const redistributed = this.redistribute(drop);
         const signup = this.getSignup(drop.id, resolvedUserId);
         this.recordEvent({
           dropId: drop.id,
@@ -1786,12 +1969,18 @@ class DropStore {
           before: null,
           after: signupEventSnapshot(signup),
         });
+        this.recordOtherRedistributions(drop.id, at, resolvedUserId, redistributed);
         return this.joinOutcome(drop, signup, true);
       } catch (error) {
         if (error instanceof DuplicateSignupError) {
           const raced = this.getSignup(drop.id, resolvedUserId);
           if (raced?.status === "removed") {
-            const rejoined = this.rejoinRemovedSignup(drop, resolvedUserId, at, quantity);
+            const { signup: rejoined, redistributed } = this.rejoinRemovedSignup(
+              drop,
+              resolvedUserId,
+              at,
+              quantity
+            );
             this.recordEvent({
               dropId: drop.id,
               at,
@@ -1802,6 +1991,7 @@ class DropStore {
               before: signupEventSnapshot(raced),
               after: signupEventSnapshot(rejoined),
             });
+            this.recordOtherRedistributions(drop.id, at, resolvedUserId, redistributed);
             return this.joinOutcome(drop, rejoined, true);
           }
           if (raced) {
@@ -1932,12 +2122,14 @@ export {
   DropNotOpenError,
   DropAlreadySettledError,
   QuantityExceedsMaxError,
+  LegacyDropError,
   DropLimitBelowHeldError,
   DraftPublishingError,
   requiredText,
   optionalText,
   optionalBottleLimit,
   optionalMaxPerPerson,
+  requiredMaxPerPerson,
   requiredQuantity,
   optionalTimestamp,
   effectiveMaxPerPerson,

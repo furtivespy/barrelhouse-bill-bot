@@ -396,8 +396,8 @@ describe("drop embed and In button rendering", () => {
       { signups }
     );
     const embed = payload.embeds[0].toJSON();
-    expect(formatDropStatus("closed")).toBe("Closed");
-    expect(embed.footer.text).toBe("Closed");
+    expect(formatDropStatus("closed")).toBe("Locked");
+    expect(embed.footer.text).toBe("Locked");
     expect(embed.fields).toEqual(
       expect.arrayContaining([
         { name: "Sign-ups", value: "2/2 in, 1 waitlisted", inline: false },

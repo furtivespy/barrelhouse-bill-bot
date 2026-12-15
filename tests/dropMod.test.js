@@ -363,6 +363,7 @@ describe("/drop list, remove, pickup, export", () => {
     expect(json.options.map((option) => option.name)).toEqual([
       "create",
       "edit",
+      "max",
       "close",
       "cancel",
       "list",
@@ -407,6 +408,7 @@ describe("/drop list, remove, pickup, export", () => {
     for (const subcommand of [
       "create",
       "edit",
+      "max",
       "close",
       "cancel",
       "list",

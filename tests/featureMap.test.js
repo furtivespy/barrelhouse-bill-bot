@@ -32,7 +32,7 @@ describe("control-bill", () => {
     const drop = await runFixtureFile(
       path.join(ROOT, "scripts/control-fixtures/drop-lifecycle.js")
     );
-    expect(allText(drop.results)).toContain("Drop closed");
+    expect(allText(drop.results)).toContain("Drop locked");
     expect(drop.returned).toEqual({
       dropStatus: "closed",
       bottleName: "Blanton's Single Barrel (Store Pick)",
@@ -42,8 +42,23 @@ describe("control-bill", () => {
         { userId: "user-2", status: "allocated", requestedQty: 3, heldQty: 2 },
         { userId: "user-3", status: "allocated", requestedQty: 2, heldQty: 2 },
       ],
-      eventsCount: 8,
+      eventsCount: 9,
     });
     expect(drop.results.flatMap((r) => r.logged)).toEqual([]);
+
+    const dropMax = await runFixtureFile(
+      path.join(ROOT, "scripts/control-fixtures/drop-max.js")
+    );
+    expect(allText(dropMax.results)).toContain("Drop locked");
+    expect(dropMax.returned).toEqual({
+      dropStatus: "closed",
+      maxPerPerson: 1,
+      signups: [
+        { userId: "user-1", status: "allocated", requestedQty: 2, heldQty: 2 },
+        { userId: "user-2", status: "allocated", requestedQty: 1, heldQty: 1 },
+      ],
+      eventKinds: ["signup", "signup", "max_change", "quantity_change", "max_change", "lock"],
+    });
+    expect(dropMax.results.flatMap((r) => r.logged)).toEqual([]);
   });
 });

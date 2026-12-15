@@ -278,22 +278,18 @@ function formatDropClosedReply(status) {
   if (status === "canceled") {
     return "This drop was canceled.";
   }
-  return "This drop is closed.";
-}
-
-function formatDropLockedReply() {
   return "This drop is locked.";
 }
 
 function formatDropStatus(status) {
-  if (status === "closed") return "Closed";
+  if (status === "closed") return "Locked";
   if (status === "canceled") return "Canceled";
   return "Open";
 }
 
 function formatDropSettleReply(action, status) {
   if (action === "close" && status === "closed") {
-    return "That drop is already closed.";
+    return "That drop is already locked.";
   }
   if (action === "cancel" && status === "canceled") {
     return "That drop is already canceled.";
@@ -302,7 +298,7 @@ function formatDropSettleReply(action, status) {
     return "That drop was canceled.";
   }
   if (status === "closed") {
-    return "That drop is already closed.";
+    return "That drop is already locked.";
   }
   return `That drop is ${status}.`;
 }
@@ -337,8 +333,8 @@ function formatDropPostUpdateReply({ action, alreadySettled, posted, status }) {
   }
   if (action === "close") {
     return posted
-      ? "Drop closed. Final allocated list posted."
-      : "Drop closed, but the post could not be updated. Try /drop close again.";
+      ? "Drop locked. Final allocated list posted."
+      : "Drop locked, but the post could not be updated. Try /drop close again.";
   }
   return posted
     ? "Drop canceled."
@@ -543,6 +539,20 @@ function buildDropEmbed(drop, counts = {}, { signups } = {}) {
       value: formatAllocatedList(signups ?? [], { showQuantity: maxPerPerson != null }),
       inline: false,
     });
+    if (signupCounts.bottleLimit != null) {
+      const taken =
+        maxPerPerson != null
+          ? (signupCounts.allocatedBottles ?? signupCounts.allocated)
+          : signupCounts.allocated;
+      const leftOver = Math.max(0, signupCounts.bottleLimit - taken);
+      if (leftOver > 0) {
+        fields.push({
+          name: "Bottles left over",
+          value: `${leftOver} ${bottleWord(leftOver)}`,
+          inline: true,
+        });
+      }
+    }
   }
   embed.addFields(fields);
 
@@ -616,6 +626,47 @@ function buildStoredDropMessage(store, drop, options = {}) {
   );
 }
 
+function formatMaxRaiseAnnouncement(drop, newMax, { pingRoleId = null } = {}) {
+  const base = `Max per person is now ${newMax} for ${drop.bottleName}. Already in? Press **Change quantity** to ask for more, until the drop is locked.`;
+  if (pingRoleId) {
+    const roleId = String(pingRoleId);
+    return {
+      content: `<@&${roleId}> ${base}`,
+      allowedMentions: { roles: [roleId] },
+    };
+  }
+  return {
+    content: base,
+    allowedMentions: { parse: [] },
+  };
+}
+
+async function replyToDropPost(client, interaction, drop, payload) {
+  if (!drop?.channelId) return false;
+  let channel =
+    interaction?.channelId === drop.channelId && typeof interaction?.channel?.send === "function"
+      ? interaction.channel
+      : null;
+  if (!channel && client?.channels) {
+    channel =
+      typeof client.channels.cache?.get === "function"
+        ? client.channels.cache.get(drop.channelId)
+        : null;
+    if (!channel && typeof client.channels.fetch === "function") {
+      channel = await client.channels.fetch(drop.channelId);
+    }
+  }
+  if (typeof channel?.send !== "function") return false;
+  const sendPayload = drop.messageId
+    ? {
+        ...payload,
+        reply: { messageReference: drop.messageId, failIfNotExists: false },
+      }
+    : payload;
+  await channel.send(sendPayload);
+  return true;
+}
+
 async function editDropPost(client, drop, payload) {
   if (!drop?.messageId || !drop?.channelId) return false;
   const channels = client?.channels;
@@ -652,11 +703,11 @@ export {
   formatJoinReply,
   formatMemberStatusPrompt,
   formatDropClosedReply,
-  formatDropLockedReply,
   formatDropStatus,
   formatDropSettleReply,
   formatDropPostUpdateReply,
   formatAllocatedList,
+  formatMaxRaiseAnnouncement,
   ALLOCATED_TRUNCATION,
   discordTimestamp,
   inButtonCustomId,
@@ -681,5 +732,6 @@ export {
   buildDropMessage,
   buildStoredDropMessage,
   editDropPost,
+  replyToDropPost,
   isDropOpen,
 };

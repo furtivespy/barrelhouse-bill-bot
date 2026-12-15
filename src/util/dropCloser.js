@@ -170,7 +170,7 @@ class DropCloser {
 
     let result;
     try {
-      result = store.setDropStatus(dropId, "closed");
+      result = store.setDropStatus(dropId, "closed", { actorId: null, actorKind: "system" });
     } catch (error) {
       if (error instanceof DropNotFoundError) {
         return;

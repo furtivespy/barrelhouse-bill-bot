@@ -18,7 +18,7 @@ Versioned SQLite store (`{dataDir}/drops.sqlite`, schema v3) holding bottle drop
 
 - Code: `src/db/drops.js`, `src/util/dropPost.js`, `src/util/dropMod.js`, `src/util/dropImages.js`, `src/util/dropWizard.js`, `src/util/dropCloser.js`, `src/util/timeZone.js`
 - ADRs: [0001](adr/0001-data-scope-changes-need-migration.md), [0002](adr/0002-pr-scope-and-approved-design.md)
-- Notes: `joinSignup`, `setSignupQuantity`, `dropOutSignup`, `removeSignup`, `setDropStatus`, `editDrop`, and `claimDraftForPublish` / `finalizePublishedDraft` run inside `BEGIN IMMEDIATE` transactions to prevent over-allocation, duplicate publishes, or lost updates under concurrent presses. Legacy drops (`max_per_person` NULL, `image_path` NULL) keep single-bottle imageless behavior. `DropCloser` reschedules open timed drops on `clientReady` and stops all timers on shutdown.
+- Notes: `joinSignup`, `setSignupQuantity`, `dropOutSignup`, `removeSignup`, `setMaxPerPerson`, `setDropStatus`, `editDrop`, and `claimDraftForPublish` / `finalizePublishedDraft` run inside `BEGIN IMMEDIATE` transactions to prevent over-allocation, duplicate publishes, or lost updates under concurrent presses. Legacy drops (`max_per_person` NULL, `image_path` NULL) keep single-bottle imageless behavior. `DropCloser` reschedules open timed drops on `clientReady` and stops all timers on shutdown.
 
 ## Slash commands & interaction router
 

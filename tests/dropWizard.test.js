@@ -818,15 +818,15 @@ describe("/drop edit", () => {
         .filter((e) => e.kind === "mod_edit");
       expect(modEditEvents.length).toBeGreaterThanOrEqual(3);
 
-      // Closed drop cannot be edited
+      // Closed (locked) drop cannot be edited
       store.setDropStatus(drop.id, "closed");
       const editClosed = makeInteraction({ subcommand: "edit" });
       await command.execute(editClosed);
-      expect(lastReply(editClosed).content).toBe("Closed or canceled drops cannot be edited.");
+      expect(lastReply(editClosed).content).toBe("Locked or canceled drops cannot be edited.");
 
       const editClosedBtn = makeInteraction({ customId: editOpenStepCustomId("basics", drop.id) });
       await command.button(editClosedBtn);
-      expect(lastReply(editClosedBtn).content).toBe("Closed or canceled drops cannot be edited.");
+      expect(lastReply(editClosedBtn).content).toBe("Locked or canceled drops cannot be edited.");
 
       // Legacy drop (maxPerPerson: null) with active sign-ups CAN raise bottleLimit via Counts edit
       const legacyDrop = store.createDrop({

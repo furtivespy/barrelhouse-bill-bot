@@ -3,12 +3,18 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
 } from "discord.js";
 import { DropValidationError, PICKUP_STATUSES } from "../db/drops.js";
 import { DROP_EMBED_COLOR, formatDropStatus } from "./dropPost.js";
 import { DEFAULT_SETTINGS, guildFromInteraction } from "./settings.js";
 
 const PICKUP_BUTTON_PREFIX = "drop:pickup:";
+const MAX_BUTTON_PREFIX = "drop:max:";
+const MAX_MODAL_PREFIX = "drop:max-modal:";
+const MAX_MODAL_FIELD_ID = "max_per_person";
 const MAX_PICKUP_BUTTON_USERS = 5;
 const LIST_DESCRIPTION_LIMIT = 4000;
 const ROLE_MENTION_RE = /^<@&(\d+)>$/;
@@ -338,7 +344,23 @@ function formatModQuantity(row) {
   return `×${held}`;
 }
 
-function formatModListDescription(signups, bottleLimit, { maxPerPerson = null } = {}) {
+function formatLastMaxChange(event) {
+  if (!event || event.kind !== "max_change") return null;
+  const before = event.before?.maxPerPerson;
+  const after = event.after?.maxPerPerson;
+  if (before == null || after == null) return null;
+  const verb = after > before ? "raised" : "lowered";
+  const actor = event.actorId ? ` by ${mention(event.actorId)}` : "";
+  const seconds = Math.floor(new Date(event.at).getTime() / 1000);
+  const timePart = Number.isFinite(seconds) ? ` at <t:${seconds}:t>` : "";
+  return `Max ${verb} ${before} → ${after}${actor}${timePart}`;
+}
+
+function formatModListDescription(
+  signups,
+  bottleLimit,
+  { maxPerPerson = null, lastMaxChange = null } = {}
+) {
   const { allocated, waitlist } = rosterSections(signups);
   const showQty = maxPerPerson != null;
   let allocatedHeader;
@@ -363,16 +385,117 @@ function formatModListDescription(signups, bottleLimit, { maxPerPerson = null } 
     return `${index + 1}. ${mention(row.userId)}${qtyPart}`;
   });
 
-  const parts = [
+  const parts = [];
+  const lastMaxLine = formatLastMaxChange(lastMaxChange);
+  if (lastMaxLine) {
+    parts.push(lastMaxLine, "");
+  }
+  parts.push(
     allocatedHeader,
     allocatedLines.length ? allocatedLines.join("\n") : "_None_",
     "",
     `**Waitlist** (${waitlist.length})`,
-    waitlistLines.length ? waitlistLines.join("\n") : "_None_",
-  ];
+    waitlistLines.length ? waitlistLines.join("\n") : "_None_"
+  );
   let text = parts.join("\n");
   if (text.length > LIST_DESCRIPTION_LIMIT) {
     text = `${text.slice(0, LIST_DESCRIPTION_LIMIT - 48).trimEnd()}\n… Use /drop export for the full list.`;
+  }
+  return text;
+}
+
+function maxButtonCustomId(dropId) {
+  return `${MAX_BUTTON_PREFIX}${dropId}`;
+}
+
+function parseMaxButtonCustomId(customId) {
+  if (typeof customId !== "string" || !customId.startsWith(MAX_BUTTON_PREFIX)) {
+    return null;
+  }
+  const dropId = customId.slice(MAX_BUTTON_PREFIX.length).trim();
+  return dropId || null;
+}
+
+function maxModalCustomId(dropId) {
+  return `${MAX_MODAL_PREFIX}${dropId}`;
+}
+
+function parseMaxModalCustomId(customId) {
+  if (typeof customId !== "string" || !customId.startsWith(MAX_MODAL_PREFIX)) {
+    return null;
+  }
+  const dropId = customId.slice(MAX_MODAL_PREFIX.length).trim();
+  return dropId || null;
+}
+
+function buildChangeMaxButton(dropId, { disabled = false } = {}) {
+  return new ButtonBuilder()
+    .setCustomId(maxButtonCustomId(dropId))
+    .setLabel("Change max")
+    .setStyle(ButtonStyle.Primary)
+    .setDisabled(Boolean(disabled));
+}
+
+function buildChangeMaxModal(drop) {
+  const input = new TextInputBuilder()
+    .setCustomId(MAX_MODAL_FIELD_ID)
+    .setLabel("New max per person (1-25)")
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(2)
+    .setPlaceholder("e.g. 2");
+  if (drop?.maxPerPerson != null) {
+    input.setValue(String(drop.maxPerPerson));
+  }
+  return new ModalBuilder()
+    .setCustomId(maxModalCustomId(drop.id))
+    .setTitle("Change max per person")
+    .addComponents(new ActionRowBuilder().addComponents(input));
+}
+
+function formatMaxChangeReply(
+  result,
+  { announced = false, announceFailed = false, postUpdated = true } = {}
+) {
+  if (!result?.changed) {
+    return `Max is already ${result.newMax}.`;
+  }
+  if (result.direction === "raise") {
+    let text = `Max per person raised from ${result.previousMax} to ${result.newMax} for ${result.drop.bottleName}.`;
+    if (announceFailed) {
+      text += " The max change was saved, but the announcement post failed.";
+    } else if (announced) {
+      text += " Announcement posted.";
+    } else {
+      text += " Announcement skipped.";
+    }
+    if (!postUpdated) {
+      text += " The drop post could not be updated.";
+    }
+    return text;
+  }
+  let text = `Max per person lowered from ${result.previousMax} to ${result.newMax} for ${result.drop.bottleName}.`;
+  const postNote = postUpdated ? "" : " The drop post could not be updated.";
+  if (Array.isArray(result.heldAboveNewMax) && result.heldAboveNewMax.length > 0) {
+    const parts = result.heldAboveNewMax.map((row) => `${mention(row.userId)} (×${row.heldQty})`);
+    const prefix = ` Still holding more than ${result.newMax}: `;
+    const suffix = `. Nobody lost held bottles.${postNote}`;
+    const budget = 1950 - text.length - prefix.length - suffix.length;
+    let list = "";
+    let shown = 0;
+    for (const item of parts) {
+      const candidate = list ? `${list}, ${item}` : item;
+      if (candidate.length > budget) break;
+      list = candidate;
+      shown += 1;
+    }
+    const remaining = parts.length - shown;
+    if (remaining > 0) {
+      list = list ? `${list}, and ${remaining} more` : `${remaining} members`;
+    }
+    text += `${prefix}${list}${suffix}`;
+  } else {
+    text += postNote;
   }
   return text;
 }
@@ -394,8 +517,8 @@ function parsePickupButtonCustomId(customId) {
   return { dropId, userId, pickupStatus };
 }
 
-function buildPickupButtons(dropId, allocated = []) {
-  const users = allocated.slice(0, MAX_PICKUP_BUTTON_USERS);
+function buildPickupButtons(dropId, allocated = [], maxUsers = MAX_PICKUP_BUTTON_USERS) {
+  const users = allocated.slice(0, maxUsers);
   return users.map((row, index) =>
     new ActionRowBuilder().addComponents(
       new ButtonBuilder()
@@ -410,26 +533,34 @@ function buildPickupButtons(dropId, allocated = []) {
   );
 }
 
-function buildModListPayload(drop, signups = []) {
+function buildModListPayload(drop, signups = [], { lastMaxChange = null } = {}) {
   const { allocated } = rosterSections(signups);
+  const showChangeMax = drop.maxPerPerson != null && drop.status === "open";
+  const pickupCap = showChangeMax ? MAX_PICKUP_BUTTON_USERS - 1 : MAX_PICKUP_BUTTON_USERS;
   const embed = new EmbedBuilder()
     .setTitle(drop.bottleName)
     .setColor(DROP_EMBED_COLOR)
     .setDescription(
       formatModListDescription(signups, drop.bottleLimit, {
         maxPerPerson: drop.maxPerPerson ?? null,
+        lastMaxChange,
       })
     )
     .setFooter({
       text:
-        allocated.length > MAX_PICKUP_BUTTON_USERS
-          ? `${formatDropStatus(drop.status)} · Buttons mark the first ${MAX_PICKUP_BUTTON_USERS}. Use /drop pickup for others.`
+        allocated.length > pickupCap
+          ? `${formatDropStatus(drop.status)} · Buttons mark the first ${pickupCap}. Use /drop pickup for others.`
           : formatDropStatus(drop.status),
     });
 
+  const components = buildPickupButtons(drop.id, allocated, pickupCap);
+  if (showChangeMax) {
+    components.push(new ActionRowBuilder().addComponents(buildChangeMaxButton(drop.id)));
+  }
+
   return {
     embeds: [embed],
-    components: buildPickupButtons(drop.id, allocated),
+    components,
   };
 }
 
@@ -533,9 +664,14 @@ function dropAutocompleteChoices(drops, query = "") {
 
 export {
   DROP_MANAGE_DENIED,
+  MAX_BUTTON_PREFIX,
+  MAX_MODAL_FIELD_ID,
+  MAX_MODAL_PREFIX,
   MAX_PICKUP_BUTTON_USERS,
   PICKUP_BUTTON_PREFIX,
   SIGNUP_CSV_HEADERS,
+  buildChangeMaxButton,
+  buildChangeMaxModal,
   buildModListPayload,
   buildPickupButtons,
   buildSignupCsv,
@@ -543,12 +679,18 @@ export {
   dropAutocompleteChoices,
   escapeCsvField,
   formatDropManageDenied,
+  formatLastMaxChange,
+  formatMaxChangeReply,
   formatModListDescription,
   formatPickupLabel,
   formatPickupReply,
   formatRemoveReply,
   hasDropManagePermission,
+  maxButtonCustomId,
+  maxModalCustomId,
   parseChannelSetting,
+  parseMaxButtonCustomId,
+  parseMaxModalCustomId,
   parsePickupButtonCustomId,
   parseRoleSetting,
   pickupButtonCustomId,

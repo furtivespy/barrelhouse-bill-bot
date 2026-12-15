@@ -688,7 +688,7 @@ describe("MVP mod role and drop channel integration", () => {
         roleIds: ["role-drop-mod"],
       });
       await routeInteraction(harness.client, close);
-      expect(lastPrivateReply(close).content).toBe("Drop closed. Final allocated list posted.");
+      expect(lastPrivateReply(close).content).toBe("Drop locked. Final allocated list posted.");
 
       const dropChannel = harness.channels.get("ch-drops");
       const finalEdit = dropChannel.edits.at(-1).payload;

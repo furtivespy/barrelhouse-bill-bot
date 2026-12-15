@@ -644,7 +644,7 @@ function buildWizardStepPayload(
     const nowMs = now instanceof Date ? now.getTime() : Number(now);
     if (Number.isFinite(closeMs) && closeMs <= nowMs) {
       lines.push(
-        "⚠️ Warning: the close time is already in the past. Publishing will close this drop right away."
+        "⚠️ Warning: the close time is already in the past. Publishing will lock this drop right away."
       );
     }
     if (!publishable) {
