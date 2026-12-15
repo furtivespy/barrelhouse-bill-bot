@@ -281,10 +281,6 @@ function formatDropClosedReply(status) {
   return "This drop is locked.";
 }
 
-function formatDropLockedReply() {
-  return "This drop is locked.";
-}
-
 function formatDropStatus(status) {
   if (status === "closed") return "Locked";
   if (status === "canceled") return "Canceled";
@@ -707,7 +703,6 @@ export {
   formatJoinReply,
   formatMemberStatusPrompt,
   formatDropClosedReply,
-  formatDropLockedReply,
   formatDropStatus,
   formatDropSettleReply,
   formatDropPostUpdateReply,

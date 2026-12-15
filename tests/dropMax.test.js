@@ -351,6 +351,68 @@ describe("DropStore.setMaxPerPerson & audit events", () => {
 
     store.close();
   });
+
+  test("lower -> drop out -> raise cycle clamps unfilled requests, avoids silent auto-fill on join, and allows re-requesting up to new max", () => {
+    const store = memoryDrops();
+    const drop = store.createDrop(sampleDrop({ id: "cycle-repro", bottleLimit: 4, maxPerPerson: 3 }));
+    store.joinSignup(drop.id, "user-a", { quantity: 3, joinedAt: "2026-10-24T12:00:00.000Z" });
+    store.joinSignup(drop.id, "user-b", { quantity: 3, joinedAt: "2026-10-24T12:00:01.000Z" });
+
+    // Lower max 3 -> 1: A keeps req=3/held=3, B clamps req 3 -> 1 while keeping held=1
+    store.setMaxPerPerson(drop.id, 1, { actorId: "mod-1" });
+    expect(store.getSignup(drop.id, "user-a")).toMatchObject({ requestedQty: 3, heldQty: 3 });
+    expect(store.getSignup(drop.id, "user-b")).toMatchObject({ requestedQty: 1, heldQty: 1 });
+
+    // A drops out -> 3 bottles free; B stays at 1
+    store.dropOutSignup(drop.id, "user-a");
+    expect(store.getSignup(drop.id, "user-b")).toMatchObject({ requestedQty: 1, heldQty: 1 });
+
+    // Mod raises max 1 -> 3: nobody auto-fills, and C joining for 1 does NOT silently bump B
+    store.setMaxPerPerson(drop.id, 3, { actorId: "mod-1" });
+    store.joinSignup(drop.id, "user-c", { quantity: 1, joinedAt: "2026-10-24T12:00:02.000Z" });
+    expect(store.getSignup(drop.id, "user-b")).toMatchObject({ requestedQty: 1, heldQty: 1 });
+    expect(store.getSignup(drop.id, "user-c")).toMatchObject({ requestedQty: 1, heldQty: 1 });
+
+    // B explicitly raises quantity to 3 via Change quantity and gets all 3 bottles
+    const raisedB = store.setSignupQuantity(drop.id, "user-b", 3);
+    expect(raisedB.changed).toBe(true);
+    expect(raisedB.signup).toMatchObject({ requestedQty: 3, heldQty: 3 });
+    expect(store.allocatedBottleCount(drop.id)).toBe(4);
+
+    // Defense-in-depth: pre-existing row with unfilled requestedQty and free bottles
+    // still fills on setSignupQuantity with same quantity, and joinSignup audits other redistributions
+    const dropSeeded = store.createDrop(
+      sampleDrop({ id: "seeded-unfilled", bottleLimit: 4, maxPerPerson: 3 })
+    );
+    store.createSignup({
+      dropId: dropSeeded.id,
+      userId: "u-seed",
+      status: "allocated",
+      requestedQty: 3,
+      heldQty: 1,
+      joinedAt: "2026-10-24T12:00:00.000Z",
+    });
+    const filledSame = store.setSignupQuantity(dropSeeded.id, "u-seed", 3);
+    expect(filledSame.changed).toBe(true);
+    expect(filledSame.signup.heldQty).toBe(3);
+
+    const dropSeeded2 = store.createDrop(
+      sampleDrop({ id: "seeded-join-audit", bottleLimit: 4, maxPerPerson: 3 })
+    );
+    store.createSignup({
+      dropId: dropSeeded2.id,
+      userId: "u-seed",
+      status: "allocated",
+      requestedQty: 3,
+      heldQty: 1,
+      joinedAt: "2026-10-24T12:00:00.000Z",
+    });
+    store.joinSignup(dropSeeded2.id, "u-new", { quantity: 1, joinedAt: "2026-10-24T12:00:01.000Z" });
+    const events = store.listDropEvents(dropSeeded2.id);
+    expect(events.some((ev) => ev.kind === "redistribute")).toBe(true);
+
+    store.close();
+  });
 });
 
 describe("/drop max command", () => {
@@ -589,6 +651,27 @@ describe("/drop list Change max button, modal, and audit display", () => {
       maxPerPerson: 2,
       direction: "raise",
       announced: true,
+    });
+    store.close();
+  });
+
+  test("applyMaxChange skips raise announcement and marks announced:false if drop locks during post update", async () => {
+    const store = memoryDrops();
+    const drop = store.createDrop(sampleDrop({ maxPerPerson: 1 }));
+    const command = new Drop({ logger: silentLogger(), drops: store });
+    const interaction = makeInteraction({ subcommand: "max", values: { value: 3 } });
+    interaction.channel.messages.edit = async () => {
+      // Simulate drop locking concurrently while the post edit was in flight
+      store.setDropStatus(drop.id, "closed", { actorId: "mod-2", actorKind: "mod" });
+    };
+
+    await command.execute(interaction);
+
+    expect(interaction.channelSends).toHaveLength(0);
+    expect(store.getLatestMaxChange(drop.id).after).toEqual({
+      maxPerPerson: 3,
+      direction: "raise",
+      announced: false,
     });
     store.close();
   });

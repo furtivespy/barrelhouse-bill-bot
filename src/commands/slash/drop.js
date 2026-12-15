@@ -607,29 +607,46 @@ class Drop extends SlashCommand {
     let announced = false;
     let announceFailed = false;
     if (result.direction === "raise" && shouldAnnounceIfRaised) {
-      const announcement = formatMaxRaiseAnnouncement(result.drop, result.newMax, {
-        pingRoleId: pingRole?.id ?? null,
-      });
-      try {
-        const sent = await replyToDropPost(this.client, interaction, result.drop, announcement);
-        if (sent) {
-          announced = true;
-        } else {
+      const latest = store.getDrop(result.drop.id);
+      const superseded =
+        !latest || !isDropOpen(latest) || latest.maxPerPerson !== result.newMax;
+      if (superseded) {
+        if (result.eventId != null && typeof store.updateDropEventAfter === "function") {
+          try {
+            store.updateDropEventAfter(result.eventId, {
+              maxPerPerson: result.newMax,
+              direction: result.direction,
+              announced: false,
+            });
+          } catch (error) {
+            this.client?.logger?.error(error, "drop max event update");
+          }
+        }
+      } else {
+        const announcement = formatMaxRaiseAnnouncement(result.drop, result.newMax, {
+          pingRoleId: pingRole?.id ?? null,
+        });
+        try {
+          const sent = await replyToDropPost(this.client, interaction, result.drop, announcement);
+          if (sent) {
+            announced = true;
+          } else {
+            announceFailed = true;
+          }
+        } catch (error) {
+          this.client?.logger?.error(error, "drop max announce");
           announceFailed = true;
         }
-      } catch (error) {
-        this.client?.logger?.error(error, "drop max announce");
-        announceFailed = true;
-      }
-      if (announceFailed && result.eventId != null && typeof store.updateDropEventAfter === "function") {
-        try {
-          store.updateDropEventAfter(result.eventId, {
-            maxPerPerson: result.newMax,
-            direction: result.direction,
-            announced: false,
-          });
-        } catch (error) {
-          this.client?.logger?.error(error, "drop max event update");
+        if (announceFailed && result.eventId != null && typeof store.updateDropEventAfter === "function") {
+          try {
+            store.updateDropEventAfter(result.eventId, {
+              maxPerPerson: result.newMax,
+              direction: result.direction,
+              announced: false,
+            });
+          } catch (error) {
+            this.client?.logger?.error(error, "drop max event update");
+          }
         }
       }
     }
@@ -1680,7 +1697,12 @@ class Drop extends SlashCommand {
         await replyPrivately(interaction, "That drop is not in this server.");
         return;
       }
-      const rawValue = interaction.fields?.getTextInputValue?.(MAX_MODAL_FIELD_ID);
+      let rawValue = "";
+      try {
+        rawValue = interaction.fields?.getTextInputValue?.(MAX_MODAL_FIELD_ID) ?? "";
+      } catch {
+        rawValue = "";
+      }
       const value = requiredMaxPerPerson(rawValue, "max_per_person");
       return await this.applyMaxChange(interaction, drop, value, {
         announce: true,

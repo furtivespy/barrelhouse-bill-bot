@@ -1232,6 +1232,15 @@ class DropStore {
 
       const updated = this.updateDrop(drop.id, { maxPerPerson: resolvedMax });
       const direction = resolvedMax > previousMax ? "raise" : "lower";
+      if (direction === "lower") {
+        for (const row of this.listSignups(updated.id)) {
+          if (row.status === "removed") continue;
+          const clampedReq = Math.max(row.heldQty, resolvedMax);
+          if (row.requestedQty > clampedReq) {
+            this.updateSignup(updated.id, row.userId, { requestedQty: clampedReq });
+          }
+        }
+      }
       const signups = this.listSignups(updated.id);
       const heldAboveNewMax = signups.filter(
         (row) => row.status !== "removed" && row.heldQty > resolvedMax
@@ -1680,7 +1689,10 @@ class DropStore {
         throw new SignupNotFoundError(`signup not found: ${drop.id}/${resolvedUserId}`);
       }
 
-      if (existing.requestedQty === resolvedQty) {
+      if (
+        existing.requestedQty === resolvedQty &&
+        (existing.heldQty >= Math.min(existing.requestedQty, max) || !this.hasAllocationRoom(drop))
+      ) {
         const signups = this.listSignups(drop.id);
         return {
           drop,
@@ -1810,8 +1822,25 @@ class DropStore {
       pickupStatus: "pending",
       joinedAt,
     });
-    this.redistribute(drop);
-    return this.getSignup(drop.id, userId);
+    const redistributed = this.redistribute(drop);
+    return { signup: this.getSignup(drop.id, userId), redistributed };
+  }
+
+  recordOtherRedistributions(dropId, at, actorUserId, changes) {
+    const otherChanges = changes.filter((c) => c.userId !== actorUserId);
+    if (otherChanges.length > 0) {
+      this.recordEvent({
+        dropId,
+        at,
+        actorId: null,
+        actorKind: "system",
+        kind: "redistribute",
+        targetUserId: null,
+        before: otherChanges.map((c) => ({ userId: c.userId, ...c.before })),
+        after: otherChanges.map((c) => ({ userId: c.userId, ...c.after })),
+      });
+    }
+    return otherChanges;
   }
 
   joinOutcome(drop, signup, created) {
@@ -1896,7 +1925,12 @@ class DropStore {
 
       const at = joinedAt || new Date().toISOString();
       if (existing?.status === "removed") {
-        const rejoined = this.rejoinRemovedSignup(drop, resolvedUserId, at, quantity);
+        const { signup: rejoined, redistributed } = this.rejoinRemovedSignup(
+          drop,
+          resolvedUserId,
+          at,
+          quantity
+        );
         this.recordEvent({
           dropId: drop.id,
           at,
@@ -1907,6 +1941,7 @@ class DropStore {
           before: signupEventSnapshot(existing),
           after: signupEventSnapshot(rejoined),
         });
+        this.recordOtherRedistributions(drop.id, at, resolvedUserId, redistributed);
         return this.joinOutcome(drop, rejoined, true);
       }
 
@@ -1922,7 +1957,7 @@ class DropStore {
           removedBy: null,
           removedAt: null,
         });
-        this.redistribute(drop);
+        const redistributed = this.redistribute(drop);
         const signup = this.getSignup(drop.id, resolvedUserId);
         this.recordEvent({
           dropId: drop.id,
@@ -1934,12 +1969,18 @@ class DropStore {
           before: null,
           after: signupEventSnapshot(signup),
         });
+        this.recordOtherRedistributions(drop.id, at, resolvedUserId, redistributed);
         return this.joinOutcome(drop, signup, true);
       } catch (error) {
         if (error instanceof DuplicateSignupError) {
           const raced = this.getSignup(drop.id, resolvedUserId);
           if (raced?.status === "removed") {
-            const rejoined = this.rejoinRemovedSignup(drop, resolvedUserId, at, quantity);
+            const { signup: rejoined, redistributed } = this.rejoinRemovedSignup(
+              drop,
+              resolvedUserId,
+              at,
+              quantity
+            );
             this.recordEvent({
               dropId: drop.id,
               at,
@@ -1950,6 +1991,7 @@ class DropStore {
               before: signupEventSnapshot(raced),
               after: signupEventSnapshot(rejoined),
             });
+            this.recordOtherRedistributions(drop.id, at, resolvedUserId, redistributed);
             return this.joinOutcome(drop, rejoined, true);
           }
           if (raced) {
