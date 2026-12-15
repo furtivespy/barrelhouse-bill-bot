@@ -475,14 +475,27 @@ function formatMaxChangeReply(
     return text;
   }
   let text = `Max per person lowered from ${result.previousMax} to ${result.newMax} for ${result.drop.bottleName}.`;
+  const postNote = postUpdated ? "" : " The drop post could not be updated.";
   if (Array.isArray(result.heldAboveNewMax) && result.heldAboveNewMax.length > 0) {
-    const list = result.heldAboveNewMax
-      .map((row) => `${mention(row.userId)} (×${row.heldQty})`)
-      .join(", ");
-    text += ` Still holding more than ${result.newMax}: ${list}. Nobody lost held bottles.`;
-  }
-  if (!postUpdated) {
-    text += " The drop post could not be updated.";
+    const parts = result.heldAboveNewMax.map((row) => `${mention(row.userId)} (×${row.heldQty})`);
+    const prefix = ` Still holding more than ${result.newMax}: `;
+    const suffix = `. Nobody lost held bottles.${postNote}`;
+    const budget = 1950 - text.length - prefix.length - suffix.length;
+    let list = "";
+    let shown = 0;
+    for (const item of parts) {
+      const candidate = list ? `${list}, ${item}` : item;
+      if (candidate.length > budget) break;
+      list = candidate;
+      shown += 1;
+    }
+    const remaining = parts.length - shown;
+    if (remaining > 0) {
+      list = list ? `${list}, and ${remaining} more` : `${remaining} members`;
+    }
+    text += `${prefix}${list}${suffix}`;
+  } else {
+    text += postNote;
   }
   return text;
 }

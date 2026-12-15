@@ -1,10 +1,41 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { ButtonStyle, MessageFlags, PermissionsBitField } from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
 import DropStore from "../src/db/drops.js";
 import Ready from "../src/events/ready.js";
 import { DropCloser, MAX_TIMEOUT_MS } from "../src/util/dropCloser.js";
+import { saveImageBuffer } from "../src/util/dropImages.js";
 import { formatDropSettleReply, inButtonCustomId } from "../src/util/dropPost.js";
+import { wizPublishCustomId } from "../src/util/dropWizard.js";
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+  "base64"
+);
+
+function seedReadyDraft(store, overrides = {}) {
+  const saved = saveImageBuffer(store.dataDir, "draft-close-test", TINY_PNG, "png");
+  return store.saveDraft({
+    guildId: "guild-1",
+    modId: "mod-1",
+    step: "preview",
+    imagePath: saved.imagePath,
+    fields: {
+      bottleName: "Weller",
+      description: "Wheated bourbon.",
+      price: "$49.99",
+      location: "Liquor Barn",
+      bottleLimit: 6,
+      maxPerPerson: 1,
+      closeTime: "2026-10-24T18:00:00.000Z",
+      imageName: saved.imageName,
+      ...overrides,
+    },
+  });
+}
 
 function silentLogger() {
   return {
@@ -566,76 +597,86 @@ describe("DropCloser", () => {
   });
 
   test("create with a close time schedules the closer", async () => {
-    const store = memoryDrops();
-    const scheduled = [];
-    const command = new Drop(
-      dropClient(store, {
-        dropCloser: {
-          async schedule(drop) {
-            scheduled.push(drop.id);
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-close-sched-"));
+    const store = new DropStore({ dataDir });
+    try {
+      const draft = seedReadyDraft(store, { closeTime: "2026-10-24T18:00:00.000Z" });
+      const scheduled = [];
+      const command = new Drop(
+        dropClient(store, {
+          dropCloser: {
+            async schedule(drop) {
+              scheduled.push(drop.id);
+            },
           },
+        })
+      );
+      const interaction = {
+        customId: wizPublishCustomId(draft.id),
+        guildId: "guild-1",
+        channelId: "channel-1",
+        user: { id: "mod-1" },
+        ...modRoleContext(true),
+        deferred: false,
+        replied: false,
+        deferReply: async () => {
+          interaction.deferred = true;
         },
-      })
-    );
-    const drop = await command.execute({
-      guildId: "guild-1",
-      channelId: "channel-1",
-      user: { id: "mod-1" },
-      ...modRoleContext(true),
-      options: optionBag({
-        subcommand: "create",
-        bottle: "Weller",
-        close_time: "2026-10-24T18:00:00Z",
-      }),
-      reply: async () => {},
-      fetchReply: async () => ({ id: "msg-create" }),
-    });
+        editReply: async () => {},
+        channel: {
+          send: async () => ({ id: "msg-create" }),
+        },
+      };
+      const drop = await command.button(interaction);
 
-    expect(scheduled).toEqual([drop.id]);
-    expect(drop.closeTime).toBe("2026-10-24T18:00:00.000Z");
-    store.close();
+      expect(scheduled).toEqual([drop.id]);
+      expect(drop.closeTime).toBe("2026-10-24T18:00:00.000Z");
+    } finally {
+      store.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   });
 
   test("create with a past close time closes immediately and edits the post", async () => {
-    const store = memoryDrops();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-close-past-"));
+    const store = new DropStore({ dataDir });
     const edits = [];
     const clock = createClock(Date.parse("2026-10-24T20:00:00.000Z"));
     const client = channelClient(store, edits);
     client.dropCloser = new DropCloser(client, clock);
-    const command = new Drop(client);
-    const privates = [];
-    const interaction = {
-      guildId: "guild-1",
-      channelId: "channel-1",
-      user: { id: "mod-1" },
-      ...modRoleContext(true),
-      deferred: false,
-      replied: false,
-      options: optionBag({
-        subcommand: "create",
-        bottle: "Weller",
-        close_time: "2026-10-24T18:00:00Z",
-      }),
-      deferReply: async () => {
-        interaction.deferred = true;
-      },
-      editReply: async (payload) => privates.push(payload),
-      channel: {
-        send: async () => ({ id: "msg-create" }),
-      },
-    };
-    const drop = await command.execute(interaction);
+    try {
+      const draft = seedReadyDraft(store, { closeTime: "2026-10-24T18:00:00.000Z" });
+      const command = new Drop(client);
+      const privates = [];
+      const interaction = {
+        customId: wizPublishCustomId(draft.id),
+        guildId: "guild-1",
+        channelId: "channel-1",
+        user: { id: "mod-1" },
+        ...modRoleContext(true),
+        deferred: false,
+        replied: false,
+        deferReply: async () => {
+          interaction.deferred = true;
+        },
+        editReply: async (payload) => privates.push(payload),
+        channel: {
+          send: async () => ({ id: "msg-create" }),
+        },
+      };
+      const drop = await command.button(interaction);
 
-    expect(drop.status).toBe("closed");
-    expect(store.getDrop(drop.id).status).toBe("closed");
-    expect(edits[0].messageId).toBe("msg-create");
-    expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
-    expect(edits[0].payload.components[0].toJSON().components[0].disabled).toBe(true);
-    expect(privates).toEqual([
-      { content: "Drop posted and locked (the close time was already past)." },
-    ]);
-    client.dropCloser.stop();
-    store.close();
+      expect(drop.status).toBe("closed");
+      expect(store.getDrop(drop.id).status).toBe("closed");
+      expect(edits[0].messageId).toBe("msg-create");
+      expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
+      expect(edits[0].payload.components[0].toJSON().components[0].disabled).toBe(true);
+      expect(privates[0].content).toContain("Drop posted in <#channel-1> and locked");
+    } finally {
+      client.dropCloser.stop();
+      store.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   });
 
   test("logs when auto-close cannot find a message edit path", async () => {
@@ -808,94 +849,95 @@ describe("DropCloser", () => {
   });
 
   test("create with a past close time repairs the post via the sent message if auto-close edit fails", async () => {
-    const store = memoryDrops();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-close-repair-"));
+    const store = new DropStore({ dataDir });
     const client = dropClient(store);
     const clock = createClock(Date.parse("2026-10-24T20:00:00.000Z"));
     client.dropCloser = new DropCloser(client, clock);
-    const command = new Drop(client);
-    const privates = [];
-    let postedPayload;
-    const posted = {
-      id: "msg-create",
-      edit: async (payload) => {
-        postedPayload = payload;
-        return payload;
-      },
-    };
-    const interaction = {
-      guildId: "guild-1",
-      channelId: "channel-1",
-      user: { id: "mod-1" },
-      ...modRoleContext(true),
-      deferred: false,
-      replied: false,
-      options: optionBag({
-        subcommand: "create",
-        bottle: "Weller",
-        close_time: "2026-10-24T18:00:00Z",
-      }),
-      deferReply: async () => {
-        interaction.deferred = true;
-      },
-      editReply: async (payload) => privates.push(payload),
-      channel: {
-        send: async () => posted,
-      },
-    };
+    try {
+      const draft = seedReadyDraft(store, { closeTime: "2026-10-24T18:00:00.000Z" });
+      const command = new Drop(client);
+      const privates = [];
+      let postedPayload;
+      const posted = {
+        id: "msg-create",
+        edit: async (payload) => {
+          postedPayload = payload;
+          return payload;
+        },
+      };
+      const interaction = {
+        customId: wizPublishCustomId(draft.id),
+        guildId: "guild-1",
+        channelId: "channel-1",
+        user: { id: "mod-1" },
+        ...modRoleContext(true),
+        deferred: false,
+        replied: false,
+        deferReply: async () => {
+          interaction.deferred = true;
+        },
+        editReply: async (payload) => privates.push(payload),
+        channel: {
+          send: async () => posted,
+        },
+      };
 
-    const drop = await command.execute(interaction);
+      const drop = await command.button(interaction);
 
-    expect(drop.status).toBe("closed");
-    expect(postedPayload.embeds[0].toJSON().footer.text).toBe("Locked");
-    expect(postedPayload.components[0].toJSON().components[0].disabled).toBe(true);
-    expect(privates).toEqual([
-      { content: "Drop posted and locked (the close time was already past)." },
-    ]);
-    client.dropCloser.stop();
-    store.close();
+      expect(drop.status).toBe("closed");
+      expect(postedPayload.embeds[0].toJSON().footer.text).toBe("Locked");
+      expect(postedPayload.components[0].toJSON().components[0].disabled).toBe(true);
+      expect(privates[0].content).toContain("Drop posted in <#channel-1> and locked");
+    } finally {
+      client.dropCloser.stop();
+      store.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   });
 
   test("create with a past close time does not claim the post stayed updated if both edits fail", async () => {
-    const store = memoryDrops();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-close-both-fail-"));
+    const store = new DropStore({ dataDir });
     const client = dropClient(store);
     const clock = createClock(Date.parse("2026-10-24T20:00:00.000Z"));
     client.dropCloser = new DropCloser(client, clock);
-    const command = new Drop(client);
-    const privates = [];
-    const interaction = {
-      guildId: "guild-1",
-      channelId: "channel-1",
-      user: { id: "mod-1" },
-      ...modRoleContext(true),
-      deferred: false,
-      replied: false,
-      options: optionBag({
-        subcommand: "create",
-        bottle: "Weller",
-        close_time: "2026-10-24T18:00:00Z",
-      }),
-      deferReply: async () => {
-        interaction.deferred = true;
-      },
-      editReply: async (payload) => privates.push(payload),
-      channel: {
-        send: async () => ({
-          id: "msg-create",
-          edit: async () => {
-            throw new Error("Missing Access");
-          },
-        }),
-      },
-    };
+    try {
+      const draft = seedReadyDraft(store, { closeTime: "2026-10-24T18:00:00.000Z" });
+      const command = new Drop(client);
+      const privates = [];
+      const interaction = {
+        customId: wizPublishCustomId(draft.id),
+        guildId: "guild-1",
+        channelId: "channel-1",
+        user: { id: "mod-1" },
+        ...modRoleContext(true),
+        deferred: false,
+        replied: false,
+        deferReply: async () => {
+          interaction.deferred = true;
+        },
+        editReply: async (payload) => privates.push(payload),
+        channel: {
+          send: async () => ({
+            id: "msg-create",
+            edit: async () => {
+              throw new Error("Missing Access");
+            },
+          }),
+        },
+      };
 
-    const drop = await command.execute(interaction);
+      const drop = await command.button(interaction);
 
-    expect(drop.status).toBe("closed");
-    expect(privates[0].content).not.toBe("Drop posted.");
-    expect(privates[0].content).not.toBe("Drop posted and closed (the close time was already past).");
-    expect(privates[0].content).toMatch(/could not be updated/);
-    client.dropCloser.stop();
-    store.close();
+      expect(drop.status).toBe("closed");
+      expect(privates[0].content).not.toContain("Drop posted in <#channel-1> and locked");
+      expect(privates[0].content).toMatch(/could not be updated/);
+    } finally {
+      client.dropCloser.stop();
+      store.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   });
 });
 

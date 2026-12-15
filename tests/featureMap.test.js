@@ -35,12 +35,14 @@ describe("control-bill", () => {
     expect(allText(drop.results)).toContain("Drop locked");
     expect(drop.returned).toEqual({
       dropStatus: "closed",
+      bottleName: "Blanton's Single Barrel (Store Pick)",
+      hasImage: true,
       signups: [
         { userId: "user-1", status: "removed", requestedQty: 1, heldQty: 0 },
         { userId: "user-2", status: "allocated", requestedQty: 3, heldQty: 2 },
         { userId: "user-3", status: "allocated", requestedQty: 2, heldQty: 2 },
       ],
-      eventsCount: 8,
+      eventsCount: 9,
     });
     expect(drop.results.flatMap((r) => r.logged)).toEqual([]);
 

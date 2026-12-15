@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Collection, MessageFlags, PermissionsBitField } from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
 import Settings from "../src/commands/slash/settings.js";
 import permLevels from "../src/config.permissionLevels.js";
 import DropStore from "../src/db/drops.js";
 import { routeInteraction } from "../src/handlers/interactionRouter.js";
+import { saveImageBuffer } from "../src/util/dropImages.js";
 import {
   formatDropManageDenied,
   hasDropManagePermission,
@@ -14,9 +18,15 @@ import {
   resolveModDrop,
 } from "../src/util/dropMod.js";
 import { inButtonCustomId } from "../src/util/dropPost.js";
+import { wizPublishCustomId } from "../src/util/dropWizard.js";
 import { buildLevelCache, permlevel } from "../src/util/permissions.js";
 import { DEFAULT_SETTINGS, getSettings, writeSettings } from "../src/util/settings.js";
 import { memoryStore } from "./helpers/memoryStore.js";
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+  "base64"
+);
 
 function silentLogger() {
   return {
@@ -64,7 +74,8 @@ function createHarness({ roles = [], channels = [], settingsOverrides = {} } = {
   if (Object.keys(settingsOverrides).length) {
     writeSettings(settingsStore, "guild-1", settingsOverrides);
   }
-  const drops = new DropStore({ filename: ":memory:" });
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-mvp-test-"));
+  const drops = new DropStore({ dataDir });
 
   const defaultRoles =
     roles.length > 0
@@ -267,6 +278,34 @@ function createHarness({ roles = [], channels = [], settingsOverrides = {} } = {
     return interaction;
   }
 
+  function seedReadyDraft({
+    userId = "mod-1",
+    bottle = "Weller 12",
+    description = "Single barrel pick.",
+    price = null,
+    store = "Liquor Barn",
+    limit = 2,
+    maxPerPerson = 1,
+  } = {}) {
+    const saved = saveImageBuffer(dataDir, `draft-mvp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, TINY_PNG, "png");
+    return drops.saveDraft({
+      guildId: guild.id,
+      modId: userId,
+      step: "preview",
+      imagePath: saved.imagePath,
+      fields: {
+        bottleName: bottle,
+        description,
+        price,
+        location: store,
+        bottleLimit: limit,
+        maxPerPerson,
+        closeTime: null,
+        imageName: saved.imageName,
+      },
+    });
+  }
+
   return {
     client,
     drops,
@@ -274,8 +313,10 @@ function createHarness({ roles = [], channels = [], settingsOverrides = {} } = {
     channels: channelsCache,
     makeCommandInteraction,
     makeButtonInteraction,
+    seedReadyDraft,
     close() {
       drops.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     },
   };
 }
@@ -452,17 +493,17 @@ describe("MVP mod role and drop channel integration", () => {
       });
       expect(harness.drops.listDrops({ guildId: "guild-1" })).toHaveLength(0);
 
-      // Member with Drop Mods role and NO Discord permission bits -> allowed
-      const modCreate = harness.makeCommandInteraction({
-        commandName: "drop",
-        subcommand: "create",
-        values: { bottle: "Weller 12", limit: 2 },
+      // Member with Drop Mods role and NO Discord permission bits -> allowed to start wizard and publish
+      const draft = harness.seedReadyDraft({ userId: "drop-mod-1", bottle: "Weller 12", limit: 2 });
+      const modPublish = harness.makeButtonInteraction({
+        customId: wizPublishCustomId(draft.id),
         userId: "drop-mod-1",
+        channelId: "ch-mod",
         roleIds: ["role-drop-mod"],
         perms: [],
       });
-      await routeInteraction(harness.client, modCreate);
-      expect(lastPrivateReply(modCreate).content).toBe("Drop posted.");
+      await routeInteraction(harness.client, modPublish);
+      expect(lastPrivateReply(modPublish).content).toContain("Drop posted in <#ch-mod>.");
       expect(harness.drops.listDrops({ guildId: "guild-1" })).toHaveLength(1);
     } finally {
       harness.close();
@@ -486,20 +527,23 @@ describe("MVP mod role and drop channel integration", () => {
       await routeInteraction(harness.client, setNumeric);
       expect(lastPrivateReply(setNumeric).content).toBe("dropChannel set to `<#999000111>`");
 
-      // Mod runs /drop create from #mod-chat -> posts to #vip-drops
-      const create = harness.makeCommandInteraction({
-        commandName: "drop",
-        subcommand: "create",
+      // Mod publishes drop from #mod-chat -> posts to #vip-drops
+      const draft1 = harness.seedReadyDraft({
+        userId: "mod-1",
+        bottle: "EH Taylor Barrel Proof",
+        limit: 2,
+      });
+      const publish1 = harness.makeButtonInteraction({
+        customId: wizPublishCustomId(draft1.id),
         channelId: "ch-mod",
-        values: { bottle: "EH Taylor Barrel Proof", limit: 2 },
         userId: "mod-1",
         roleIds: ["role-mod"],
       });
-      await routeInteraction(harness.client, create);
+      await routeInteraction(harness.client, publish1);
 
       expect(numericChannel.sent).toHaveLength(1);
       expect(harness.channels.get("ch-mod").sent).toHaveLength(0);
-      expect(lastPrivateReply(create).content).toBe("Drop posted in <#999000111>.");
+      expect(lastPrivateReply(publish1).content).toContain("Drop posted in <#999000111>.");
       const [drop] = harness.drops.listDrops({ guildId: "guild-1" });
       expect(drop.channelId).toBe("999000111");
 
@@ -525,16 +569,15 @@ describe("MVP mod role and drop channel integration", () => {
           roleIds: ["role-admin"],
         })
       );
-      const badCreate = harness.makeCommandInteraction({
-        commandName: "drop",
-        subcommand: "create",
+      const draftBad = harness.seedReadyDraft({ userId: "mod-1", bottle: "Blanton's" });
+      const badPublish = harness.makeButtonInteraction({
+        customId: wizPublishCustomId(draftBad.id),
         channelId: "ch-mod",
-        values: { bottle: "Blanton's" },
         userId: "mod-1",
         roleIds: ["role-mod"],
       });
-      await routeInteraction(harness.client, badCreate);
-      expect(lastPrivateReply(badCreate).content).toContain("Could not find the configured drop channel");
+      await routeInteraction(harness.client, badPublish);
+      expect(lastPrivateReply(badPublish).content).toContain("Could not find the configured drop channel");
       expect(harness.channels.get("ch-mod").sent).toHaveLength(0);
 
       // Resetting dropChannel restores current-channel posting
@@ -548,17 +591,15 @@ describe("MVP mod role and drop channel integration", () => {
       await routeInteraction(harness.client, reset);
       expect(lastPrivateReply(reset).content).toBe("dropChannel reset to default _(not set)_");
 
-      const currentChannelCreate = harness.makeCommandInteraction({
-        commandName: "drop",
-        subcommand: "create",
+      const currentChannelPublish = harness.makeButtonInteraction({
+        customId: wizPublishCustomId(draftBad.id),
         channelId: "ch-mod",
-        values: { bottle: "Eagle Rare" },
         userId: "mod-1",
         roleIds: ["role-mod"],
       });
-      await routeInteraction(harness.client, currentChannelCreate);
+      await routeInteraction(harness.client, currentChannelPublish);
       expect(harness.channels.get("ch-mod").sent).toHaveLength(1);
-      expect(lastPrivateReply(currentChannelCreate).content).toBe("Drop posted.");
+      expect(lastPrivateReply(currentChannelPublish).content).toContain("Drop posted in <#ch-mod>.");
     } finally {
       harness.close();
     }
@@ -570,18 +611,22 @@ describe("MVP mod role and drop channel integration", () => {
     });
 
     try {
-      // 1. Mod creates drop with limit 2 from #mod-chat -> posts to #bottle-drops
-      const create = harness.makeCommandInteraction({
-        commandName: "drop",
-        subcommand: "create",
+      // 1. Mod publishes drop with limit 2 from #mod-chat -> posts to #bottle-drops
+      const draft = harness.seedReadyDraft({
+        userId: "mod-1",
+        bottle: "Blanton's Gold",
+        limit: 2,
+        price: "$129.99",
+      });
+      const publish = harness.makeButtonInteraction({
+        customId: wizPublishCustomId(draft.id),
         channelId: "ch-mod",
-        values: { bottle: "Blanton's Gold", limit: 2, price: "$129.99" },
         userId: "mod-1",
         roleIds: ["role-drop-mod"],
       });
-      await routeInteraction(harness.client, create);
-      expect(lastPrivateReply(create).content).toBe("Drop posted in <#ch-drops>.");
-      expect(create.dmCalls).toEqual([]);
+      await routeInteraction(harness.client, publish);
+      expect(lastPrivateReply(publish).content).toContain("Drop posted in <#ch-drops>.");
+      expect(publish.dmCalls).toEqual([]);
 
       const [drop] = harness.drops.listDrops({ guildId: "guild-1" });
       const customId = inButtonCustomId(drop.id);
@@ -671,11 +716,10 @@ describe("MVP mod role and drop channel integration", () => {
     });
 
     try {
-      const interaction = harness.makeCommandInteraction({
-        commandName: "drop",
-        subcommand: "create",
+      const draft = harness.seedReadyDraft({ userId: "mod-1", bottle: "Blanton's" });
+      const interaction = harness.makeButtonInteraction({
+        customId: wizPublishCustomId(draft.id),
         channelId: "ch-mod",
-        values: { bottle: "Blanton's" },
         userId: "mod-1",
         roleIds: ["role-mod"],
       });
@@ -688,8 +732,9 @@ describe("MVP mod role and drop channel integration", () => {
 
       expect(deleted).toBe(0);
       expect(interaction.deferred).toBe(true);
-      expect(interaction.editReplies).toEqual([{ content: "Could not post the drop." }]);
+      expect(interaction.editReplies[0].content).toContain("Could not post the drop");
       expect(harness.drops.listDrops({ guildId: "guild-1" })).toHaveLength(0);
+      expect(harness.drops.getDraft(draft.id)?.step).toBe("preview");
     } finally {
       harness.close();
     }

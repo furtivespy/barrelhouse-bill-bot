@@ -14,6 +14,7 @@ import {
   MAX_MODAL_FIELD_ID,
   buildModListPayload,
   formatLastMaxChange,
+  formatMaxChangeReply,
   maxButtonCustomId,
   maxModalCustomId,
 } from "../src/util/dropMod.js";
@@ -300,6 +301,56 @@ describe("DropStore.setMaxPerPerson & audit events", () => {
 
     store.close();
   });
+
+  test("redistribution after lowering max caps new fills at current max while preserving over-max holdings (F1)", () => {
+    const store = memoryDrops();
+    // Exact QA F1 repro: limit 4, max 3; A takes 3, B gets 1 of 3, C waitlisted for 3
+    const drop = store.createDrop(sampleDrop({ id: "f1-repro", bottleLimit: 4, maxPerPerson: 3 }));
+    store.joinSignup(drop.id, "user-a", { quantity: 3, joinedAt: "2026-10-24T12:00:00.000Z" });
+    store.joinSignup(drop.id, "user-b", { quantity: 3, joinedAt: "2026-10-24T12:00:01.000Z" });
+    store.joinSignup(drop.id, "user-c", { quantity: 3, joinedAt: "2026-10-24T12:00:02.000Z" });
+
+    expect(store.getSignup(drop.id, "user-a").heldQty).toBe(3);
+    expect(store.getSignup(drop.id, "user-b").heldQty).toBe(1);
+    expect(store.getSignup(drop.id, "user-c").heldQty).toBe(0);
+
+    // Lower max to 1: A keeps 3, B keeps 1, C stays waitlisted
+    const lowered = store.setMaxPerPerson(drop.id, 1, { actorId: "mod-1" });
+    expect(lowered.heldAboveNewMax.map((r) => [r.userId, r.heldQty])).toEqual([["user-a", 3]]);
+
+    // A lowers quantity to 1 -> frees 2 bottles: C gets 1 (capped at current max 1), B stays at 1 (NOT topped to 2)
+    store.setSignupQuantity(drop.id, "user-a", 1);
+    expect(store.getSignup(drop.id, "user-a").heldQty).toBe(1);
+    expect(store.getSignup(drop.id, "user-b").heldQty).toBe(1);
+    expect(store.getSignup(drop.id, "user-c").heldQty).toBe(1);
+    expect(store.allocatedBottleCount(drop.id)).toBe(3);
+
+    // Existing over-max holder keeps their bottles when someone else drops out,
+    // while waitlisted member is still capped at current max
+    const drop2 = store.createDrop(sampleDrop({ id: "f1-dropout", bottleLimit: 5, maxPerPerson: 3 }));
+    store.joinSignup(drop2.id, "u-a", { quantity: 3, joinedAt: "2026-10-24T12:00:00.000Z" });
+    store.joinSignup(drop2.id, "u-b", { quantity: 3, joinedAt: "2026-10-24T12:00:01.000Z" });
+    store.joinSignup(drop2.id, "u-c", { quantity: 3, joinedAt: "2026-10-24T12:00:02.000Z" });
+    expect(store.getSignup(drop2.id, "u-a").heldQty).toBe(3);
+    expect(store.getSignup(drop2.id, "u-b").heldQty).toBe(2);
+    expect(store.getSignup(drop2.id, "u-c").heldQty).toBe(0);
+
+    store.setMaxPerPerson(drop2.id, 1, { actorId: "mod-1" });
+    store.dropOutSignup(drop2.id, "u-b");
+    expect(store.getSignup(drop2.id, "u-a").heldQty).toBe(3);
+    expect(store.getSignup(drop2.id, "u-c").heldQty).toBe(1);
+    expect(store.allocatedBottleCount(drop2.id)).toBe(4);
+
+    // Expanding bottleLimit via editDrop (including to unlimited) also respects current max
+    store.editDrop(drop2.id, { bottleLimit: 10 }, { actorId: "mod-1" });
+    expect(store.getSignup(drop2.id, "u-a").heldQty).toBe(3);
+    expect(store.getSignup(drop2.id, "u-c").heldQty).toBe(1);
+    store.editDrop(drop2.id, { bottleLimit: null }, { actorId: "mod-1" });
+    expect(store.getSignup(drop2.id, "u-a").heldQty).toBe(3);
+    expect(store.getSignup(drop2.id, "u-c").heldQty).toBe(1);
+
+    store.close();
+  });
 });
 
 describe("/drop max command", () => {
@@ -505,13 +556,13 @@ describe("/drop list Change max button, modal, and audit display", () => {
     expect(modalSubmit.channelSends).toHaveLength(1);
     expect(privatePayload(modalSubmit).content).toContain("raised from 2 to 3");
 
-    // Invalid modal input is refused
+    // Invalid modal input is refused without mentioning "or omitted"
     const badModal = makeInteraction({
       customId: maxModalCustomId(drop.id),
       fields: { [MAX_MODAL_FIELD_ID]: "99" },
     });
     await command.modal(badModal);
-    expect(privatePayload(badModal).content).toMatch(/between 1 and 25/);
+    expect(privatePayload(badModal).content).toBe("max_per_person must be an integer between 1 and 25");
 
     // Once locked, Change max button stops working with "This drop is locked."
     store.setDropStatus(drop.id, "closed");
@@ -520,6 +571,43 @@ describe("/drop list Change max button, modal, and audit display", () => {
     expect(privatePayload(lockedBtn).content).toBe("This drop is locked.");
 
     store.close();
+  });
+
+  test("applyMaxChange records announced:true when a stale snapshot turns into a raise", async () => {
+    const store = memoryDrops();
+    const drop = store.createDrop(sampleDrop({ maxPerPerson: 4 }));
+    const staleSnapshot = { ...drop };
+    // Another mod lowers max to 1 before this mod's submit of 2 runs
+    store.setMaxPerPerson(drop.id, 1, { actorId: "mod-other" });
+
+    const command = new Drop({ logger: silentLogger(), drops: store });
+    const interaction = makeInteraction({ subcommand: "max", values: { value: 2 } });
+    await command.applyMaxChange(interaction, staleSnapshot, 2, { announce: true });
+
+    expect(interaction.channelSends).toHaveLength(1);
+    expect(store.getLatestMaxChange(drop.id).after).toEqual({
+      maxPerPerson: 2,
+      direction: "raise",
+      announced: true,
+    });
+    store.close();
+  });
+
+  test("formatMaxChangeReply truncates large over-max holder lists under Discord's 2000-char limit", () => {
+    const holders = Array.from({ length: 150 }, (_, i) => ({
+      userId: `1000000000000000${String(i).padStart(3, "0")}`,
+      heldQty: 3,
+    }));
+    const reply = formatMaxChangeReply({
+      changed: true,
+      direction: "lower",
+      previousMax: 3,
+      newMax: 1,
+      drop: { bottleName: "Weller Antique 107" },
+      heldAboveNewMax: holders,
+    });
+    expect(reply.length).toBeLessThanOrEqual(2000);
+    expect(reply).toContain("more. Nobody lost held bottles.");
   });
 
   test("formatLastMaxChange formats raises and lowers cleanly", () => {

@@ -3,11 +3,20 @@ import { randomUUID } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { ensureDataDir } from "./dataDir.js";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const DROP_STATUSES = Object.freeze(["open", "closed", "canceled"]);
 const SIGNUP_STATUSES = Object.freeze(["allocated", "waitlist", "removed"]);
 const PICKUP_STATUSES = Object.freeze(["pending", "picked_up", "no_show"]);
 const EVENT_ACTOR_KINDS = Object.freeze(["member", "mod", "system"]);
+const DRAFT_STEPS = Object.freeze([
+  "basics",
+  "picture",
+  "pickup",
+  "counts",
+  "preview",
+  "publishing",
+]);
+const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PER_PERSON_LIMIT = 25;
 const BUSY_TIMEOUT_MS = 10_000;
 
@@ -23,6 +32,8 @@ const DROPS_COLUMNS = `
     bottle_limit INTEGER,
     max_per_person INTEGER,
     close_time TEXT,
+    image_path TEXT,
+    image_name TEXT,
     status TEXT NOT NULL CHECK (status IN ('open', 'closed', 'canceled')),
     created_by TEXT NOT NULL
 `;
@@ -54,13 +65,27 @@ const DROP_EVENTS_COLUMNS = `
     FOREIGN KEY (drop_id) REFERENCES drops(id)
 `;
 
+const DROP_DRAFTS_COLUMNS = `
+    id TEXT PRIMARY KEY,
+    guild_id TEXT NOT NULL,
+    mod_id TEXT NOT NULL,
+    step TEXT NOT NULL,
+    fields_json TEXT NOT NULL DEFAULT '{}',
+    image_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (guild_id, mod_id)
+`;
+
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS drops (${DROPS_COLUMNS});
   CREATE TABLE IF NOT EXISTS signups (${SIGNUPS_COLUMNS});
   CREATE TABLE IF NOT EXISTS drop_events (${DROP_EVENTS_COLUMNS});
+  CREATE TABLE IF NOT EXISTS drop_drafts (${DROP_DRAFTS_COLUMNS});
   CREATE INDEX IF NOT EXISTS signups_drop_joined_at ON signups (drop_id, joined_at);
   CREATE INDEX IF NOT EXISTS drops_guild_status ON drops (guild_id, status);
   CREATE INDEX IF NOT EXISTS drop_events_drop_id ON drop_events (drop_id, id);
+  CREATE INDEX IF NOT EXISTS drop_drafts_guild_mod ON drop_drafts (guild_id, mod_id);
 `;
 
 const ISO_TIMESTAMP =
@@ -104,6 +129,21 @@ class LegacyDropError extends DropValidationError {
     options
   ) {
     super(message, options);
+  }
+}
+class DropLimitBelowHeldError extends DropValidationError {
+  constructor(requestedLimit, heldBottles, options) {
+    super(
+      `Cannot lower total bottles to ${requestedLimit}: ${heldBottles} ${heldBottles === 1 ? "bottle is" : "bottles are"} currently held.`,
+      options
+    );
+    this.requestedLimit = requestedLimit;
+    this.heldBottles = heldBottles;
+  }
+}
+class DraftPublishingError extends DropValidationError {
+  constructor(options) {
+    super("This drop is currently being published.", options);
   }
 }
 
@@ -160,9 +200,7 @@ function optionalBottleLimit(value, field = "bottleLimit") {
   return limit;
 }
 
-function optionalMaxPerPerson(value, field = "maxPerPerson") {
-  const message = `${field} must be an integer between 1 and ${MAX_PER_PERSON_LIMIT} or omitted`;
-  if (value == null || value === "") return null;
+function parseMaxPerPersonValue(value, message) {
   if (typeof value === "boolean") {
     throw new DropValidationError(message);
   }
@@ -186,16 +224,18 @@ function optionalMaxPerPerson(value, field = "maxPerPerson") {
   return limit;
 }
 
+function optionalMaxPerPerson(value, field = "maxPerPerson") {
+  const message = `${field} must be an integer between 1 and ${MAX_PER_PERSON_LIMIT} or omitted`;
+  if (value == null || value === "") return null;
+  return parseMaxPerPersonValue(value, message);
+}
+
 function requiredMaxPerPerson(value, field = "maxPerPerson") {
   const message = `${field} must be an integer between 1 and ${MAX_PER_PERSON_LIMIT}`;
-  if (value == null || value === "" || typeof value === "boolean") {
+  if (value == null || value === "") {
     throw new DropValidationError(message);
   }
-  const parsed = optionalMaxPerPerson(value, field);
-  if (parsed == null) {
-    throw new DropValidationError(message);
-  }
-  return parsed;
+  return parseMaxPerPersonValue(value, message);
 }
 
 function requiredQuantity(value, field = "quantity") {
@@ -373,6 +413,18 @@ function migrateSchema(db) {
       setUserVersion(db, 2);
     })();
   }
+
+  if (userVersion(db) < 3) {
+    db.transaction(() => {
+      ensureColumn(db, "drops", "image_path", "TEXT");
+      ensureColumn(db, "drops", "image_name", "TEXT");
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS drop_drafts (${DROP_DRAFTS_COLUMNS});
+        CREATE INDEX IF NOT EXISTS drop_drafts_guild_mod ON drop_drafts (guild_id, mod_id);
+      `);
+      setUserVersion(db, 3);
+    })();
+  }
 }
 
 function normalizeSignupRemoval(signup) {
@@ -402,9 +454,44 @@ function mapDrop(row) {
     bottleLimit: row.bottle_limit ?? null,
     maxPerPerson: row.max_per_person ?? null,
     closeTime: row.close_time ?? null,
+    imagePath: row.image_path ?? null,
+    imageName: row.image_name ?? null,
     status: row.status,
     createdBy: row.created_by,
   };
+}
+
+function mapDraft(row) {
+  if (!row) return undefined;
+  let fields = {};
+  if (row.fields_json) {
+    try {
+      const parsed = JSON.parse(row.fields_json);
+      if (isPlainObject(parsed)) {
+        fields = parsed;
+      }
+    } catch {
+      fields = {};
+    }
+  }
+  return {
+    id: row.id,
+    guildId: row.guild_id,
+    modId: row.mod_id,
+    step: row.step,
+    fields,
+    imagePath: row.image_path ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function isDraftExpired(draft, now = Date.now()) {
+  if (!draft?.updatedAt) return true;
+  const updatedMs = Date.parse(draft.updatedAt);
+  if (!Number.isFinite(updatedMs)) return true;
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  return nowMs - updatedMs >= DRAFT_TTL_MS;
 }
 
 function mapSignup(row) {
@@ -522,13 +609,17 @@ function signupCountsFromRows(signups, bottleLimit, maxPerPerson = null) {
 class DropStore {
   constructor(options = {}) {
     this.name = options.name || "drops";
+    this.dataDir = null;
 
     if (options.database) {
       this.db = options.database;
+      this.dataDir = options.dataDir ? path.resolve(options.dataDir) : null;
     } else if (options.filename === ":memory:") {
       this.db = new Database(":memory:");
+      this.dataDir = options.dataDir ? path.resolve(options.dataDir) : null;
     } else {
-      const dataDir = options.dataDir || ensureDataDir();
+      const dataDir = options.dataDir ? path.resolve(options.dataDir) : ensureDataDir();
+      this.dataDir = dataDir;
       const filename = options.filename || `${this.name}.sqlite`;
       this.db = new Database(path.join(dataDir, filename), { create: true });
     }
@@ -556,6 +647,8 @@ class DropStore {
       bottleLimit: optionalBottleLimit(input.bottleLimit),
       maxPerPerson: optionalMaxPerPerson(input.maxPerPerson),
       closeTime: optionalTimestamp(input.closeTime, "closeTime"),
+      imagePath: optionalText(input.imagePath, "imagePath"),
+      imageName: optionalText(input.imageName, "imageName"),
       status: oneOf(input.status ?? "open", DROP_STATUSES, "status"),
       createdBy: requiredText(input.createdBy, "createdBy"),
     };
@@ -565,8 +658,8 @@ class DropStore {
         .query(
           `INSERT INTO drops (
             id, guild_id, channel_id, message_id, bottle_name, description, price, location,
-            bottle_limit, max_per_person, close_time, status, created_by
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            bottle_limit, max_per_person, close_time, image_path, image_name, status, created_by
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           drop.id,
@@ -580,6 +673,8 @@ class DropStore {
           drop.bottleLimit,
           drop.maxPerPerson,
           drop.closeTime,
+          drop.imagePath,
+          drop.imageName,
           drop.status,
           drop.createdBy
         );
@@ -630,6 +725,10 @@ class DropStore {
           : existing.maxPerPerson,
       closeTime:
         patch.closeTime !== undefined ? optionalTimestamp(patch.closeTime, "closeTime") : existing.closeTime,
+      imagePath:
+        patch.imagePath !== undefined ? optionalText(patch.imagePath, "imagePath") : existing.imagePath,
+      imageName:
+        patch.imageName !== undefined ? optionalText(patch.imageName, "imageName") : existing.imageName,
       status: patch.status !== undefined ? oneOf(patch.status, DROP_STATUSES, "status") : existing.status,
       createdBy:
         patch.createdBy !== undefined ? requiredText(patch.createdBy, "createdBy") : existing.createdBy,
@@ -639,7 +738,8 @@ class DropStore {
       .query(
         `UPDATE drops SET
           guild_id = ?, channel_id = ?, message_id = ?, bottle_name = ?, description = ?, price = ?,
-          location = ?, bottle_limit = ?, max_per_person = ?, close_time = ?, status = ?, created_by = ?
+          location = ?, bottle_limit = ?, max_per_person = ?, close_time = ?, image_path = ?, image_name = ?,
+          status = ?, created_by = ?
         WHERE id = ?`
       )
       .run(
@@ -653,12 +753,382 @@ class DropStore {
         next.bottleLimit,
         next.maxPerPerson,
         next.closeTime,
+        next.imagePath,
+        next.imageName,
         next.status,
         next.createdBy,
         existing.id
       );
 
     return this.getDrop(existing.id);
+  }
+
+  editDrop(id, patch = {}, options = {}) {
+    const dropId = requiredText(id, "id");
+    if (!isPlainObject(patch)) {
+      throw new DropValidationError("drop edit must be an object");
+    }
+    if (!isPlainObject(options)) {
+      throw new DropValidationError("drop edit options must be an object");
+    }
+    const actorId = options.actorId != null ? requiredText(options.actorId, "actorId") : null;
+    const atOption =
+      options.at !== undefined ? optionalTimestamp(options.at, "at") : null;
+
+    return runImmediate(this.db, () => {
+      const existing = this.getDrop(dropId);
+      if (!existing) {
+        throw new DropNotFoundError(`drop not found: ${dropId}`);
+      }
+      if (existing.status !== "open") {
+        throw new DropNotOpenError(existing.status);
+      }
+
+      const nextBottleLimit =
+        patch.bottleLimit !== undefined
+          ? optionalBottleLimit(patch.bottleLimit)
+          : existing.bottleLimit;
+      let nextMaxPerPerson =
+        patch.maxPerPerson !== undefined
+          ? optionalMaxPerPerson(patch.maxPerPerson)
+          : existing.maxPerPerson;
+
+      if (nextBottleLimit != null) {
+        const heldBottles = this.allocatedBottleCount(existing.id);
+        if (nextBottleLimit < heldBottles) {
+          throw new DropLimitBelowHeldError(nextBottleLimit, heldBottles);
+        }
+      }
+
+      // Preserve legacy maxPerPerson === null when the mod submits the unchanged default of 1.
+      if (existing.maxPerPerson == null && nextMaxPerPerson === 1) {
+        nextMaxPerPerson = null;
+      }
+
+      if (
+        patch.maxPerPerson !== undefined &&
+        (nextMaxPerPerson ?? 1) !== effectiveMaxPerPerson(existing)
+      ) {
+        const activeCount = Number(
+          this.db
+            .query(
+              `SELECT COUNT(*) AS n FROM signups WHERE drop_id = ? AND status != 'removed'`
+            )
+            .get(existing.id).n
+        );
+        if (activeCount > 0) {
+          throw new DropValidationError(
+            "Max per person can only be changed before anyone has signed up."
+          );
+        }
+      }
+
+      const editableFields = [
+        "bottleName",
+        "description",
+        "price",
+        "location",
+        "bottleLimit",
+        "maxPerPerson",
+        "closeTime",
+        "imagePath",
+        "imageName",
+      ];
+      const allowedPatch = {};
+      for (const field of editableFields) {
+        if (patch[field] !== undefined) {
+          allowedPatch[field] =
+            field === "maxPerPerson" ? nextMaxPerPerson : patch[field];
+        }
+      }
+
+      const updated = this.updateDrop(existing.id, allowedPatch);
+
+      const before = {};
+      const after = {};
+      let changed = false;
+      for (const field of editableFields) {
+        if (existing[field] !== updated[field]) {
+          before[field] = existing[field];
+          after[field] = updated[field];
+          changed = true;
+        }
+      }
+
+      const at = atOption || new Date().toISOString();
+      if (changed) {
+        this.recordEvent({
+          dropId: updated.id,
+          at,
+          actorId,
+          actorKind: "mod",
+          kind: "mod_edit",
+          targetUserId: null,
+          before,
+          after,
+        });
+      }
+
+      const limitExpanded =
+        (existing.bottleLimit != null && updated.bottleLimit == null) ||
+        (existing.bottleLimit != null &&
+          updated.bottleLimit != null &&
+          updated.bottleLimit > existing.bottleLimit);
+      const redistributed = limitExpanded ? this.redistribute(updated) : [];
+      if (redistributed.length > 0) {
+        this.recordEvent({
+          dropId: updated.id,
+          at,
+          actorId: null,
+          actorKind: "system",
+          kind: "redistribute",
+          targetUserId: null,
+          before: redistributed.map((c) => ({ userId: c.userId, ...c.before })),
+          after: redistributed.map((c) => ({ userId: c.userId, ...c.after })),
+        });
+      }
+
+      const signups = this.listSignups(updated.id);
+      return {
+        drop: updated,
+        previous: existing,
+        changed,
+        redistributed,
+        signups,
+        counts: signupCountsFromRows(signups, updated.bottleLimit, updated.maxPerPerson),
+      };
+    });
+  }
+
+  getDraft(draftId, { now = Date.now() } = {}) {
+    const resolvedId = requiredText(draftId, "draftId");
+    const draft = mapDraft(
+      this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(resolvedId)
+    );
+    if (!draft) return undefined;
+    if (isDraftExpired(draft, now)) {
+      this.db.query("DELETE FROM drop_drafts WHERE id = ?").run(draft.id);
+      return undefined;
+    }
+    return draft;
+  }
+
+  getActiveDraft(guildId, modId, { now = Date.now() } = {}) {
+    const resolvedGuildId = requiredText(guildId, "guildId");
+    const resolvedModId = requiredText(modId, "modId");
+    const draft = mapDraft(
+      this.db
+        .query("SELECT * FROM drop_drafts WHERE guild_id = ? AND mod_id = ?")
+        .get(resolvedGuildId, resolvedModId)
+    );
+    if (!draft) return undefined;
+    if (isDraftExpired(draft, now)) {
+      this.db.query("DELETE FROM drop_drafts WHERE id = ?").run(draft.id);
+      return undefined;
+    }
+    return draft;
+  }
+
+  saveDraft({
+    id,
+    guildId,
+    modId,
+    step = "basics",
+    fields = {},
+    imagePath = null,
+    now = new Date(),
+  } = {}) {
+    const resolvedGuildId = requiredText(guildId, "guildId");
+    const resolvedModId = requiredText(modId, "modId");
+    const resolvedStep = oneOf(step, DRAFT_STEPS, "step");
+    if (!isPlainObject(fields)) {
+      throw new DropValidationError("draft fields must be an object");
+    }
+    const resolvedImagePath = optionalText(imagePath, "imagePath");
+    const timestamp = optionalTimestamp(now, "now") || new Date().toISOString();
+    const resolvedId = optionalText(id, "id") || randomUUID();
+
+    return runImmediate(this.db, () => {
+      const existing = mapDraft(
+        this.db
+          .query("SELECT * FROM drop_drafts WHERE guild_id = ? AND mod_id = ?")
+          .get(resolvedGuildId, resolvedModId)
+      );
+      if (existing) {
+        this.db.query("DELETE FROM drop_drafts WHERE id = ?").run(existing.id);
+      }
+      this.db
+        .query(
+          `INSERT INTO drop_drafts (
+            id, guild_id, mod_id, step, fields_json, image_path, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          resolvedId,
+          resolvedGuildId,
+          resolvedModId,
+          resolvedStep,
+          JSON.stringify(fields),
+          resolvedImagePath,
+          timestamp,
+          timestamp
+        );
+      return mapDraft(
+        this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(resolvedId)
+      );
+    });
+  }
+
+  updateDraft(draftId, patch = {}, { now = new Date() } = {}) {
+    const resolvedId = requiredText(draftId, "draftId");
+    if (!isPlainObject(patch)) {
+      throw new DropValidationError("draft update must be an object");
+    }
+    const timestamp = optionalTimestamp(now, "now") || new Date().toISOString();
+
+    return runImmediate(this.db, () => {
+      const existing = mapDraft(
+        this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(resolvedId)
+      );
+      if (!existing) {
+        throw new DropNotFoundError(`draft not found: ${resolvedId}`);
+      }
+      if (isDraftExpired(existing, Date.parse(timestamp))) {
+        this.db.query("DELETE FROM drop_drafts WHERE id = ?").run(existing.id);
+        throw new DropNotFoundError(`draft expired: ${resolvedId}`);
+      }
+      if (existing.step === "publishing") {
+        throw new DraftPublishingError();
+      }
+
+      const nextStep =
+        patch.step !== undefined ? oneOf(patch.step, DRAFT_STEPS, "step") : existing.step;
+      const nextFields =
+        patch.fields !== undefined
+          ? isPlainObject(patch.fields)
+            ? patch.fields
+            : (() => {
+                throw new DropValidationError("draft fields must be an object");
+              })()
+          : existing.fields;
+      const nextImagePath =
+        patch.imagePath !== undefined
+          ? optionalText(patch.imagePath, "imagePath")
+          : existing.imagePath;
+
+      this.db
+        .query(
+          `UPDATE drop_drafts SET step = ?, fields_json = ?, image_path = ?, updated_at = ? WHERE id = ?`
+        )
+        .run(nextStep, JSON.stringify(nextFields), nextImagePath, timestamp, existing.id);
+
+      return mapDraft(
+        this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(existing.id)
+      );
+    });
+  }
+
+  deleteDraft(draftId) {
+    const resolvedId = requiredText(draftId, "draftId");
+    return runImmediate(this.db, () => {
+      const existing = mapDraft(
+        this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(resolvedId)
+      );
+      if (!existing) return null;
+      if (existing.step === "publishing") {
+        throw new DraftPublishingError();
+      }
+      this.db.query("DELETE FROM drop_drafts WHERE id = ?").run(existing.id);
+      return existing;
+    });
+  }
+
+  purgeExpiredDrafts({ now = Date.now() } = {}) {
+    const nowMs = now instanceof Date ? now.getTime() : Number(now);
+    const cutoffIso = new Date(nowMs - DRAFT_TTL_MS).toISOString();
+    return runImmediate(this.db, () => {
+      const expired = this.db
+        .query("SELECT * FROM drop_drafts WHERE updated_at <= ?")
+        .all(cutoffIso)
+        .map(mapDraft);
+      if (expired.length > 0) {
+        this.db.query("DELETE FROM drop_drafts WHERE updated_at <= ?").run(cutoffIso);
+      }
+      return expired;
+    });
+  }
+
+  claimDraftForPublish(draftId, { guildId, modId, now = new Date() } = {}) {
+    const resolvedId = requiredText(draftId, "draftId");
+    const resolvedGuildId = requiredText(guildId, "guildId");
+    const resolvedModId = requiredText(modId, "modId");
+    const timestamp = optionalTimestamp(now, "now") || new Date().toISOString();
+
+    return runImmediate(this.db, () => {
+      const existing = mapDraft(
+        this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(resolvedId)
+      );
+      if (!existing) {
+        return { claimed: false, reason: "not_found" };
+      }
+      if (existing.guildId !== resolvedGuildId || existing.modId !== resolvedModId) {
+        return { claimed: false, reason: "not_owner" };
+      }
+      if (isDraftExpired(existing, Date.parse(timestamp))) {
+        this.db.query("DELETE FROM drop_drafts WHERE id = ?").run(existing.id);
+        return { claimed: false, reason: "expired", draft: existing };
+      }
+      if (existing.step === "publishing") {
+        return { claimed: false, reason: "already_publishing", draft: existing };
+      }
+
+      const previousStep = existing.step;
+      this.db
+        .query("UPDATE drop_drafts SET step = 'publishing', updated_at = ? WHERE id = ?")
+        .run(timestamp, existing.id);
+      const claimedDraft = mapDraft(
+        this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(existing.id)
+      );
+      return { claimed: true, draft: claimedDraft, previousStep };
+    });
+  }
+
+  releaseDraftPublishClaim(draftId, restoreStep = "preview", { now = new Date() } = {}) {
+    const resolvedId = requiredText(draftId, "draftId");
+    const nextStep = oneOf(
+      restoreStep === "publishing" ? "preview" : restoreStep,
+      DRAFT_STEPS,
+      "restoreStep"
+    );
+    const timestamp = optionalTimestamp(now, "now") || new Date().toISOString();
+
+    return runImmediate(this.db, () => {
+      const existing = mapDraft(
+        this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(resolvedId)
+      );
+      if (!existing) return null;
+      this.db
+        .query("UPDATE drop_drafts SET step = ?, updated_at = ? WHERE id = ?")
+        .run(nextStep, timestamp, existing.id);
+      return mapDraft(
+        this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(existing.id)
+      );
+    });
+  }
+
+  finalizePublishedDraft(draftId, dropInput = {}) {
+    const resolvedId = requiredText(draftId, "draftId");
+    return runImmediate(this.db, () => {
+      const existing = mapDraft(
+        this.db.query("SELECT * FROM drop_drafts WHERE id = ?").get(resolvedId)
+      );
+      if (!existing) {
+        throw new DropNotFoundError(`draft not found: ${resolvedId}`);
+      }
+      const drop = this.createDrop(dropInput);
+      this.db.query("DELETE FROM drop_drafts WHERE id = ?").run(existing.id);
+      return { drop, draft: existing };
+    });
   }
 
   setDropStatus(id, status, options = {}) {
@@ -928,22 +1398,28 @@ class DropStore {
 
   // Assumes the caller already holds a write transaction (BEGIN IMMEDIATE).
   // Distributes any free bottles breadth-first in joined_at/rowid order without
-  // taking held bottles away from anyone else.
+  // taking held bottles away from anyone else, capping new fills at the current max.
   redistribute(drop) {
     if (drop.status !== "open") {
       return [];
     }
 
+    const currentMax = effectiveMaxPerPerson(drop);
     const active = this.listSignups(drop.id).filter((row) => row.status !== "removed");
-    const state = active.map((row) => ({
-      row,
-      requestedQty: row.requestedQty,
-      heldQty: Math.min(row.heldQty, row.requestedQty),
-    }));
+    const state = active.map((row) => {
+      const heldQty = Math.min(row.heldQty, row.requestedQty);
+      const targetQty = Math.max(heldQty, Math.min(row.requestedQty, currentMax));
+      return {
+        row,
+        requestedQty: row.requestedQty,
+        targetQty,
+        heldQty,
+      };
+    });
 
     if (drop.bottleLimit == null) {
       for (const entry of state) {
-        entry.heldQty = entry.requestedQty;
+        entry.heldQty = entry.targetQty;
       }
     } else {
       let totalHeld = 0;
@@ -955,7 +1431,7 @@ class DropStore {
       while (free > 0) {
         let minHeld = Infinity;
         for (const entry of state) {
-          if (entry.heldQty < entry.requestedQty && entry.heldQty < minHeld) {
+          if (entry.heldQty < entry.targetQty && entry.heldQty < minHeld) {
             minHeld = entry.heldQty;
           }
         }
@@ -964,7 +1440,7 @@ class DropStore {
         const targetLevel = minHeld + 1;
         for (const entry of state) {
           if (free <= 0) break;
-          if (entry.heldQty < targetLevel && entry.requestedQty >= targetLevel) {
+          if (entry.heldQty < targetLevel && entry.targetQty >= targetLevel) {
             entry.heldQty += 1;
             free -= 1;
           }
@@ -1592,6 +2068,8 @@ export {
   SIGNUP_STATUSES,
   PICKUP_STATUSES,
   EVENT_ACTOR_KINDS,
+  DRAFT_STEPS,
+  DRAFT_TTL_MS,
   MAX_PER_PERSON_LIMIT,
   BUSY_TIMEOUT_MS,
   DropError,
@@ -1603,6 +2081,8 @@ export {
   DropAlreadySettledError,
   QuantityExceedsMaxError,
   LegacyDropError,
+  DropLimitBelowHeldError,
+  DraftPublishingError,
   requiredText,
   optionalText,
   optionalBottleLimit,

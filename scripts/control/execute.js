@@ -262,6 +262,7 @@ async function createSession(base = {}, sharedResults = []) {
     const beforeLogLen = sessionLogged.length;
     const beforeMsgCount = messages.size;
     const replies = [];
+    const modals = [];
     const autocomplete = [];
     let deferred = 0;
 
@@ -293,6 +294,7 @@ async function createSession(base = {}, sharedResults = []) {
       async showModal(modal) {
         interaction.replied = true;
         const json = typeof modal?.toJSON === "function" ? modal.toJSON() : modal;
+        modals.push({ customId: json?.custom_id, title: json?.title });
         replies.push({
           kind: "modal",
           text: json?.title ?? null,
@@ -343,6 +345,7 @@ async function createSession(base = {}, sharedResults = []) {
       denied: Boolean(routeResult.denied),
       deferred,
       replies,
+      modals,
       posts: newMessages,
       autocomplete,
       logged: sessionLogged.slice(beforeLogLen),
@@ -398,15 +401,19 @@ async function createSession(base = {}, sharedResults = []) {
       });
     },
     modal(customId, options = {}) {
-      const fields = options.fields || {};
+      const textValues = options.fields || {};
+      const uploadedFiles = options.uploadedFiles || {};
       return dispatch("modal", `modal ${customId}`, {
         actor: options.actor,
         userId: options.userId,
         extra: {
           customId,
           fields: {
-            getTextInputValue(id) {
-              return fields[id] ?? "";
+            getTextInputValue(name) {
+              return textValues[name] ?? "";
+            },
+            getUploadedFiles(name) {
+              return uploadedFiles[name] ?? null;
             },
           },
         },

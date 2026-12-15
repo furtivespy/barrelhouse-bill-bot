@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   ButtonStyle,
   MessageFlags,
@@ -6,6 +9,7 @@ import {
 } from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
 import DropStore from "../src/db/drops.js";
+import { saveImageBuffer } from "../src/util/dropImages.js";
 import {
   ALLOCATED_FIELD_LIMIT,
   ALLOCATED_TRUNCATION,
@@ -27,6 +31,33 @@ import {
   readCreateOptions,
   signupCountsForDrop,
 } from "../src/util/dropPost.js";
+import { wizPublishCustomId } from "../src/util/dropWizard.js";
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+  "base64"
+);
+
+function seedReadyDraft(store, overrides = {}) {
+  const saved = saveImageBuffer(store.dataDir, "draft-create-test", TINY_PNG, "png");
+  return store.saveDraft({
+    guildId: "guild-1",
+    modId: "mod-1",
+    step: "preview",
+    imagePath: saved.imagePath,
+    fields: {
+      bottleName: "EH Taylor Small Batch",
+      description: "Cherry and oak.",
+      price: "$59.99",
+      location: "Liquor Barn",
+      bottleLimit: 12,
+      maxPerPerson: 1,
+      closeTime: "2026-10-24T18:00:00.000Z",
+      imageName: saved.imageName,
+      ...overrides,
+    },
+  });
+}
 
 function silentLogger() {
   return {
@@ -303,7 +334,7 @@ describe("drop embed and In button rendering", () => {
     expect(embed.fields).toEqual(
       expect.arrayContaining([
         { name: "Price", value: "$59.99", inline: true },
-        { name: "Store", value: "Liquor Barn New Circle", inline: true },
+        { name: "Pickup location", value: "Liquor Barn New Circle", inline: true },
         { name: "Limit", value: "12", inline: true },
         { name: "Closes", value: "<t:1792864800:f> (<t:1792864800:R>)", inline: true },
         { name: "Sign-ups", value: "7/12 in, 3 waitlisted", inline: false },
@@ -446,66 +477,111 @@ describe("/drop create", () => {
       "close_time",
       "description",
     ]);
-    expect(create.options.find((option) => option.name === "bottle").required).toBe(true);
+    expect(create.options.find((option) => option.name === "bottle").required).toBe(false);
     expect(create.options.find((option) => option.name === "price").required).toBe(false);
   });
 
-  test("creates a drop, posts the embed with an In button, and stores the message id", async () => {
-    const store = memoryDrops();
-    const command = new Drop(dropClient(store));
-    const replies = [];
+  test("opens wizard on /drop create and publishes via Publish with picture and message id", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-create-pub-"));
+    const store = new DropStore({ dataDir });
+    try {
+      const command = new Drop(dropClient(store));
+      const modals = [];
 
-    const drop = await command.execute({
-      guildId: "guild-1",
-      channelId: "channel-9",
-      user: { id: "mod-1" },
-      ...modRoleContext(true),
-      options: optionBag({
-        bottle: "EH Taylor Small Batch",
-        price: "$59.99",
-        store: "Liquor Barn",
-        limit: 12,
-        close_time: "2026-10-24T18:00:00Z",
-        description: "Cherry and oak.",
-      }),
-      reply: async (payload) => replies.push(payload),
-      fetchReply: async () => ({ id: "msg-42" }),
-    });
+      const draft = await command.execute({
+        guildId: "guild-1",
+        channelId: "channel-9",
+        user: { id: "mod-1" },
+        ...modRoleContext(true),
+        options: optionBag({
+          bottle: "EH Taylor Small Batch",
+          price: "$59.99",
+          store: "Liquor Barn",
+          limit: 12,
+          close_time: "2026-10-24T18:00:00Z",
+          description: "Cherry and oak.",
+        }),
+        showModal: async (modal) => modals.push(modal),
+      });
 
-    expect(drop).toMatchObject({
-      guildId: "guild-1",
-      channelId: "channel-9",
-      messageId: "msg-42",
-      bottleName: "EH Taylor Small Batch",
-      description: "Cherry and oak.",
-      price: "$59.99",
-      location: "Liquor Barn",
-      bottleLimit: 12,
-      createdBy: "mod-1",
-      status: "open",
-    });
-    expect(store.getDrop(drop.id).messageId).toBe("msg-42");
+      // Nothing posted publicly yet; wizard opened Picture modal directly
+      expect(store.listDrops()).toEqual([]);
+      expect(modals).toHaveLength(1);
+      expect(modals[0].toJSON().custom_id).toContain("drop:wiz:modal:picture:");
 
-    expect(replies).toHaveLength(1);
-    expect(replies[0].flags).toBeUndefined();
-    expect(replies[0].embeds[0].toJSON().title).toBe("EH Taylor Small Batch");
-    expect(replies[0].embeds[0].toJSON().fields).toEqual(
-      expect.arrayContaining([
-        {
-          name: "Sign-ups",
-          value: "0/12 bottles taken · max 1 per person · 0 waiting",
-          inline: false,
+      // Attach draft image and publish
+      const savedImg = saveImageBuffer(dataDir, `draft-${draft.id}`, TINY_PNG, "png");
+      store.updateDraft(draft.id, {
+        step: "preview",
+        imagePath: savedImg.imagePath,
+        fields: { ...draft.fields, imageName: savedImg.imageName },
+      });
+
+      const sent = [];
+      const privates = [];
+      const publishInteraction = {
+        customId: wizPublishCustomId(draft.id),
+        guildId: "guild-1",
+        channelId: "channel-9",
+        user: { id: "mod-1" },
+        ...modRoleContext(true),
+        deferred: false,
+        replied: false,
+        deferReply: async () => {
+          publishInteraction.deferred = true;
         },
-      ])
-    );
-    const button = replies[0].components[0].toJSON().components[0];
-    expect(button.label).toBe("In");
-    expect(button.custom_id).toBe(inButtonCustomId(drop.id));
-    expect(button.custom_id.startsWith("drop:")).toBe(true);
-    store.close();
+        editReply: async (payload) => privates.push(payload),
+        channel: {
+          send: async (payload) => {
+            sent.push(payload);
+            return { id: "msg-42" };
+          },
+        },
+      };
+
+      const drop = await command.button(publishInteraction);
+
+      expect(drop).toMatchObject({
+        guildId: "guild-1",
+        channelId: "channel-9",
+        messageId: "msg-42",
+        bottleName: "EH Taylor Small Batch",
+        description: "Cherry and oak.",
+        price: "$59.99",
+        location: "Liquor Barn",
+        bottleLimit: 12,
+        maxPerPerson: 1,
+        createdBy: "mod-1",
+        status: "open",
+      });
+      expect(store.getDrop(drop.id).messageId).toBe("msg-42");
+      expect(sent).toHaveLength(1);
+      expect(sent[0].files).toHaveLength(1);
+      expect(sent[0].embeds[0].toJSON().title).toBe("EH Taylor Small Batch");
+      expect(sent[0].embeds[0].toJSON().image.url).toBe(`attachment://${drop.imageName}`);
+      expect(sent[0].embeds[0].toJSON().fields).toEqual(
+        expect.arrayContaining([
+          { name: "Pickup location", value: "Liquor Barn", inline: true },
+          { name: "Limit", value: "12", inline: true },
+          { name: "Max per person", value: "1", inline: true },
+          {
+            name: "Sign-ups",
+            value: "0/12 bottles taken · max 1 per person · 0 waiting",
+            inline: false,
+          },
+        ])
+      );
+      const button = sent[0].components[0].toJSON().components[0];
+      expect(button.label).toBe("In");
+      expect(button.custom_id).toBe(inButtonCustomId(drop.id));
+      expect(privates[0].content).toContain("https://discord.com/channels/guild-1/channel-9/msg-42");
+    } finally {
+      store.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   });
 
-  test("replies ephemerally when bottle is missing or the command is used outside a guild", async () => {
+  test("replies ephemerally when command is used outside a guild or prefill option is invalid", async () => {
     const command = new Drop(dropClient());
     const replies = [];
 
@@ -521,7 +597,7 @@ describe("/drop create", () => {
       channelId: "channel-1",
       user: { id: "mod-1" },
       ...modRoleContext(true),
-      options: optionBag({ bottle: "  " }),
+      options: optionBag({ close_time: "not-a-date" }),
       reply: async (payload) => replies.push(payload),
     });
 
@@ -529,176 +605,132 @@ describe("/drop create", () => {
       content: "Use /drop in a server channel.",
       flags: MessageFlags.Ephemeral,
     });
-    expect(replies[1].content).toBe("bottle is required");
+    expect(replies[1].content).toMatch(/close time must be an ISO 8601 date/);
     expect(replies[1].flags).toBe(MessageFlags.Ephemeral);
     expect(command.client.drops.listDrops()).toEqual([]);
     command.client.drops.close();
   });
 
-  test("posts via channel.send, persists the message id, and acks the mod privately", async () => {
-    const store = memoryDrops();
-    const command = new Drop(dropClient(store));
-    const sent = [];
-    const privates = [];
-    const interaction = {
-      guildId: "guild-1",
-      channelId: "channel-9",
-      user: { id: "mod-1" },
-      ...modRoleContext(true),
-      options: optionBag({ bottle: "Weller Antique", limit: 6 }),
-      deferred: false,
-      replied: false,
-      deferReply: async () => {
-        interaction.deferred = true;
-      },
-      editReply: async (payload) => privates.push(payload),
-      channel: {
-        send: async (payload) => {
-          sent.push(payload);
-          return { id: "msg-send-7" };
+  test("posts via channel.send on Publish, persists the message id, and acks with a link", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-create-send-"));
+    const store = new DropStore({ dataDir });
+    try {
+      const draft = seedReadyDraft(store, { bottleName: "Weller Antique", bottleLimit: 6 });
+      const command = new Drop(dropClient(store));
+      const sent = [];
+      const privates = [];
+      const interaction = {
+        customId: wizPublishCustomId(draft.id),
+        guildId: "guild-1",
+        channelId: "channel-9",
+        user: { id: "mod-1" },
+        ...modRoleContext(true),
+        deferred: false,
+        replied: false,
+        deferReply: async () => {
+          interaction.deferred = true;
         },
-      },
-    };
+        editReply: async (payload) => privates.push(payload),
+        channel: {
+          send: async (payload) => {
+            sent.push(payload);
+            return { id: "msg-send-7" };
+          },
+        },
+      };
 
-    const drop = await command.execute(interaction);
+      const drop = await command.button(interaction);
 
-    expect(drop.messageId).toBe("msg-send-7");
-    expect(store.getDrop(drop.id).messageId).toBe("msg-send-7");
-    expect(sent).toHaveLength(1);
-    expect(sent[0].embeds[0].toJSON().title).toBe("Weller Antique");
-    expect(privates).toEqual([{ content: "Drop posted." }]);
-    store.close();
+      expect(drop.messageId).toBe("msg-send-7");
+      expect(store.getDrop(drop.id).messageId).toBe("msg-send-7");
+      expect(sent).toHaveLength(1);
+      expect(sent[0].embeds[0].toJSON().title).toBe("Weller Antique");
+      expect(privates[0].content).toBe(
+        "Drop posted in <#channel-9>. https://discord.com/channels/guild-1/channel-9/msg-send-7"
+      );
+    } finally {
+      store.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   });
 
-  test("deletes the public post and tells the mod when persist fails after reply", async () => {
-    const deleted = [];
-    const replies = [];
-    const command = new Drop({
-      logger: silentLogger(),
-      drops: {
-        createDrop() {
-          throw new Error("disk full");
+  test("keeps draft and does not persist a drop when channel.send fails on Publish", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-create-send-fail-"));
+    const store = new DropStore({ dataDir });
+    try {
+      const draft = seedReadyDraft(store, { bottleName: "EH Taylor" });
+      const command = new Drop(dropClient(store));
+      const replies = [];
+      const interaction = {
+        customId: wizPublishCustomId(draft.id),
+        guildId: "guild-1",
+        channelId: "channel-1",
+        user: { id: "mod-1" },
+        ...modRoleContext(true),
+        deferred: false,
+        replied: false,
+        deferReply: async () => {
+          interaction.deferred = true;
         },
-      },
-    });
-    const posted = {
-      id: "msg-orphan",
-      delete: async () => deleted.push("message"),
-    };
+        editReply: async (payload) => replies.push(payload),
+        channel: {
+          send: async () => {
+            throw new Error("Missing Access");
+          },
+        },
+      };
 
-    await command.execute({
-      guildId: "guild-1",
-      channelId: "channel-1",
-      user: { id: "mod-1" },
-      ...modRoleContext(true),
-      options: optionBag({ bottle: "Eagle Rare" }),
-      reply: async (payload) => replies.push(payload),
-      fetchReply: async () => posted,
-    });
+      await command.button(interaction);
 
-    expect(deleted).toEqual(["message"]);
-    expect(replies).toHaveLength(2);
-    expect(replies[0].embeds[0].toJSON().title).toBe("Eagle Rare");
-    expect(replies[1]).toEqual({
-      content: "Could not save the drop. The post was removed.",
-      flags: MessageFlags.Ephemeral,
-    });
+      expect(store.listDrops()).toEqual([]);
+      expect(store.getDraft(draft.id)?.step).toBe("preview");
+      expect(replies[0].content).toContain("Could not post the drop");
+    } finally {
+      store.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   });
 
-  test("does not persist a drop when fetchReply fails after a public reply", async () => {
-    const store = memoryDrops();
-    const command = new Drop(dropClient(store));
-    const replies = [];
-    const deleted = [];
-
-    await command.execute({
-      guildId: "guild-1",
-      channelId: "channel-1",
-      user: { id: "mod-1" },
-      ...modRoleContext(true),
-      options: optionBag({ bottle: "Blanton's" }),
-      reply: async (payload) => replies.push(payload),
-      fetchReply: async () => {
-        throw new Error("Unknown Message");
-      },
-      deleteReply: async () => deleted.push("reply"),
-    });
-
-    expect(store.listDrops()).toEqual([]);
-    expect(deleted).toEqual(["reply"]);
-    expect(replies[0].embeds[0].toJSON().title).toBe("Blanton's");
-    expect(replies[1]).toEqual({
-      content: "Could not post the drop.",
-      flags: MessageFlags.Ephemeral,
-    });
-    store.close();
-  });
-
-  test("does not persist a drop when channel.send fails", async () => {
-    const store = memoryDrops();
-    const command = new Drop(dropClient(store));
-    const replies = [];
-    const interaction = {
-      guildId: "guild-1",
-      channelId: "channel-1",
-      user: { id: "mod-1" },
-      ...modRoleContext(true),
-      options: optionBag({ bottle: "EH Taylor" }),
-      deferred: false,
-      replied: false,
-      deferReply: async () => {
-        interaction.deferred = true;
-      },
-      editReply: async (payload) => replies.push(payload),
-      channel: {
-        send: async () => {
-          throw new Error("Missing Access");
+  test("deletes the channel message and keeps draft when persist fails after channel.send", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-create-persist-fail-"));
+    const store = new DropStore({ dataDir });
+    try {
+      const draft = seedReadyDraft(store, { bottleName: "Weller" });
+      const deleted = [];
+      const replies = [];
+      store.finalizePublishedDraft = () => {
+        throw new Error("disk full");
+      };
+      const command = new Drop(dropClient(store));
+      const interaction = {
+        customId: wizPublishCustomId(draft.id),
+        guildId: "guild-1",
+        channelId: "channel-1",
+        user: { id: "mod-1" },
+        ...modRoleContext(true),
+        deferred: false,
+        replied: false,
+        deferReply: async () => {
+          interaction.deferred = true;
         },
-      },
-    };
-
-    await command.execute(interaction);
-
-    expect(store.listDrops()).toEqual([]);
-    expect(replies).toEqual([{ content: "Could not post the drop." }]);
-    store.close();
-  });
-
-  test("deletes the channel message when persist fails after channel.send", async () => {
-    const deleted = [];
-    const replies = [];
-    const command = new Drop({
-      logger: silentLogger(),
-      drops: {
-        createDrop() {
-          throw new Error("constraint");
+        editReply: async (payload) => replies.push(payload),
+        channel: {
+          send: async () => ({
+            id: "msg-send-fail",
+            delete: async () => deleted.push("message"),
+          }),
         },
-      },
-    });
-    const interaction = {
-      guildId: "guild-1",
-      channelId: "channel-1",
-      user: { id: "mod-1" },
-      ...modRoleContext(true),
-      options: optionBag({ bottle: "Weller" }),
-      deferred: false,
-      replied: false,
-      deferReply: async () => {
-        interaction.deferred = true;
-      },
-      editReply: async (payload) => replies.push(payload),
-      channel: {
-        send: async () => ({
-          id: "msg-send-fail",
-          delete: async () => deleted.push("message"),
-        }),
-      },
-    };
+      };
 
-    await command.execute(interaction);
+      await command.button(interaction);
 
-    expect(deleted).toEqual(["message"]);
-    expect(replies).toEqual([{ content: "Could not save the drop. The post was removed." }]);
+      expect(deleted).toEqual(["message"]);
+      expect(store.getDraft(draft.id)?.step).toBe("preview");
+      expect(replies[0].content).toContain("Could not save the drop");
+    } finally {
+      store.close();
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   });
 
   test("replies ephemerally when createdBy is missing", async () => {
@@ -723,10 +755,10 @@ describe("/drop create", () => {
     store.close();
   });
 
-  test("uses the configured bot timezone when creating a drop", async () => {
+  test("uses the configured bot timezone when pre-filling a drop draft", async () => {
     const store = memoryDrops();
     const command = new Drop(dropClient(store, { timezone: "UTC" }));
-    const drop = await command.execute({
+    const draft = await command.execute({
       guildId: "guild-1",
       channelId: "channel-1",
       user: { id: "mod-1" },
@@ -735,11 +767,10 @@ describe("/drop create", () => {
         bottle: "X",
         close_time: "2026-10-24T18:00",
       }),
-      reply: async () => {},
-      fetchReply: async () => ({ id: "msg-tz" }),
+      showModal: async () => {},
     });
 
-    expect(drop.closeTime).toBe("2026-10-24T18:00:00.000Z");
+    expect(draft.fields.closeTime).toBe("2026-10-24T18:00:00.000Z");
     store.close();
   });
 
