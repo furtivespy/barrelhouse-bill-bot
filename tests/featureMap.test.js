@@ -43,5 +43,20 @@ describe("control-bill", () => {
       eventsCount: 8,
     });
     expect(drop.results.flatMap((r) => r.logged)).toEqual([]);
+
+    const dropMax = await runFixtureFile(
+      path.join(ROOT, "scripts/control-fixtures/drop-max.js")
+    );
+    expect(allText(dropMax.results)).toContain("Drop locked");
+    expect(dropMax.returned).toEqual({
+      dropStatus: "closed",
+      maxPerPerson: 1,
+      signups: [
+        { userId: "user-1", status: "allocated", requestedQty: 2, heldQty: 2 },
+        { userId: "user-2", status: "allocated", requestedQty: 1, heldQty: 1 },
+      ],
+      eventKinds: ["signup", "signup", "max_change", "quantity_change", "max_change", "lock"],
+    });
+    expect(dropMax.results.flatMap((r) => r.logged)).toEqual([]);
   });
 });

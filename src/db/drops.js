@@ -777,7 +777,7 @@ class DropStore {
         after: {
           maxPerPerson: resolvedMax,
           direction,
-          announced,
+          announced: direction === "raise" && announced,
         },
       });
 
