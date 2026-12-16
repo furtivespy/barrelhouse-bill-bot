@@ -3,7 +3,7 @@ Barrelhouse Bill
 
 A Discord bot that likes to drink bourbon. Built from the Stancy starter (Bun, discord.js v14, SQLite per-server settings, container deploy).
 
-Right now the bot answers `/ping`, `/status`, `/settings`, `/drop create`, `/drop close`, `/drop cancel`, and the mod drop tools (`/drop list`, `/drop remove`, `/drop pickup`, `/drop export`). Pressing **In** allocates a bottle first-come, first-served, or waitlists you once the limit is reached. A drop with a close time closes itself at that time, including after a bot restart. See [docs/mod-guide.md](docs/mod-guide.md) for a quick guide on setting up and running a drop.
+Right now the bot answers `/ping`, `/status`, `/settings`, `/drop create`, `/drop edit`, `/drop max`, `/drop close`, `/drop cancel`, and the mod drop tools (`/drop list`, `/drop remove`, `/drop pickup`, `/drop export`). Pressing **In** lets you pick a quantity (or allocates a bottle on single-bottle drops) first-come, first-served, or waitlists you once the limit is reached. A drop with a close time closes itself at that time, including after a bot restart. See [docs/mod-guide.md](docs/mod-guide.md) for a quick guide on setting up and running a drop.
 
 ## Local development
 
@@ -128,7 +128,8 @@ The image expects:
 * `/ping` - replies with Pong and an **Again** button (proves component routing)
 * `/status` - uptime, package version, and server count
 * `/settings` - administrators view or set `modRole`, `adminRole`, `systemNotice`, and `dropChannel` per server
-* `/drop create` - members with the server's configured `modRole` post a bottle drop embed and an **In** button (to `dropChannel` if set, otherwise the current channel). Pressing **In** signs you up privately (allocated or waitlisted, no DMs) and updates the live count.
+* `/drop create` - members with the server's configured `modRole` open an ephemeral setup wizard (details, optional picture, preview, and publish) to post a bottle drop embed and an **In** button (to `dropChannel` if set, otherwise the current channel). Pressing **In** signs you up privately (allocated or waitlisted, with quantity selection when `max_per_person > 1`, no DMs) and updates the live count.
+* `/drop edit` / `/drop max` - mods edit an open drop's details or picture, or change its max bottles per person (with live redistribution and optional raise announcement).
 * `/drop close` / `/drop cancel` - mods close a drop (disables **In**, posts the final allocated list) or cancel it. Timed closes still fire after a restart.
 * `/drop list` / `/drop remove` / `/drop pickup` / `/drop export` - mods list sign-ups, remove people (waitlist moves up), mark pickups/no-shows, and download a CSV
 
