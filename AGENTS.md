@@ -1,6 +1,6 @@
 # Agent Guidance
 
-A Discord bot for bourbon bottle drops (Bun 1.4.5, discord.js v14, ES modules, SQLite per-server settings and drops). Agents open most PRs; the owner owns product decisions.
+A Discord bot for bourbon bottle drops (Bun 1.5.0, discord.js v14, ES modules, SQLite per-server settings and drops). Agents open most PRs; the owner owns product decisions.
 
 ## Verify
 
@@ -46,7 +46,7 @@ Use a priority; Low is the default. See [docs/cleanup-automations.md](docs/clean
 
 Entry point is `src/bot.js`. Adding a `.js` file under `src/commands/slash` or `src/events` (including subfolders) auto-loads it; command and event files `export default` the class.
 
-- **Runtime:** Bun **1.4.5** (`packageManager` in `package.json`, `Dockerfile`, `.github/workflows/test.yml`). Do not switch to Node or npm without an explicit ask. `bunfig.toml` sets `install.minimumReleaseAge = 172800` (48 hours).
+- **Runtime:** Bun **1.5.0** (`packageManager` in `package.json`, `Dockerfile`, `.github/workflows/test.yml`). Do not switch to Node or npm without an explicit ask. `bunfig.toml` sets `install.minimumReleaseAge = 172800` (48 hours).
 - **Config & env:** JSON config (`BOT_CONFIG` / `config.json.sample` / `data/config.json.example`), not `config.js`. Token, `clientId`, and `bugsnagKey` are config keys, not env vars. Optional `timezone` (IANA, default `America/New_York`) is the zone for offset-less `/drop create` close times. Every process env var is documented in `.env.example`.
 - **Slash registration:** `DEV_GUILD_ID` (env) or `devGuildId` (config) registers guild-scoped commands; if neither is set, commands register globally. Never bake a guild id into source.
 - **QA unlock:** `QA_UNLOCK_ADMIN_COMMANDS=1` (QA/dev only) registers admin slash commands without Discord Administrator `defaultMemberPermissions` and skips the runtime Administrator `permLevel` check. Leave unset in production.
