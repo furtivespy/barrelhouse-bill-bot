@@ -11,8 +11,10 @@
 
 import { parseArgs } from "node:util";
 import { formatDoctor, runDoctor } from "./control/doctor.js";
-import * as featureMap from "./control/featureMap.js";
-import { allText, formatSummary, runFixtureFile } from "./control/execute.js";
+
+// doctor must load without discord.js so it can report a missing node_modules.
+// execute.js and featureMap.js import discord.js, so they load only when those
+// subcommands run.
 
 const USAGE = `Usage: bun run control <command> [options] [--json]
 
@@ -49,6 +51,7 @@ const handlers = {
   },
 
   async map({ values, positionals }) {
+    const featureMap = await import("./control/featureMap.js");
     if (values.write) {
       const file = await featureMap.writeIndex();
       return { ok: true, data: { wrote: file }, text: `Wrote ${file}` };
@@ -92,6 +95,9 @@ const handlers = {
         "execute needs a fixture file, e.g. scripts/control-fixtures/ping.js"
       );
     }
+    const { allText, formatSummary, runFixtureFile } = await import(
+      "./control/execute.js"
+    );
     const { results, returned } = await runFixtureFile(file);
     const problems = [];
     for (const result of results) {
