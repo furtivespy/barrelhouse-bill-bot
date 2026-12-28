@@ -24,7 +24,7 @@ bun run control map drop
 bun run control map --check
 bun run control map --write
 bun run control execute scripts/control-fixtures/ping.js --contains "Pong again!"
-bun run control execute scripts/control-fixtures/drop-lifecycle.js --contains "Drop closed"
+bun run control execute scripts/control-fixtures/drop-lifecycle.js --contains "Drop locked"
 ```
 
 | You need to... | Run |
