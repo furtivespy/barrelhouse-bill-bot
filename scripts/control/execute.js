@@ -16,6 +16,7 @@ import permLevels from "../../src/config.permissionLevels.js";
 import { buildLevelCache, permlevel } from "../../src/util/permissions.js";
 import { DEFAULT_SETTINGS, getSettings, writeSettings } from "../../src/util/settings.js";
 import { routeInteraction } from "../../src/handlers/interactionRouter.js";
+import { extractV2Text, hasComponentsV2Flag } from "../../src/util/discordV2.js";
 import { loadCommands } from "./featureMap.js";
 
 function isEphemeral(payload) {
@@ -45,6 +46,8 @@ function summarizePayload(kind, payload) {
     kind,
     text,
     embeds: (payload?.embeds || []).map(embedToText).filter(Boolean),
+    v2Text: extractV2Text(payload?.components),
+    isV2: hasComponentsV2Flag(payload),
     visibility: isEphemeral(payload) ? "ephemeral" : "public",
     components: payload?.components?.length ?? 0,
     files: payload?.files?.length ?? 0,
@@ -140,6 +143,7 @@ async function createSession(base = {}, sharedResults = []) {
         id,
         channelId: cid,
         payload,
+        initialSummary: summarizePayload("channelPost", payload),
         edits: [],
         deleted: false,
         async edit(nextPayload) {
@@ -261,6 +265,9 @@ async function createSession(base = {}, sharedResults = []) {
   async function dispatch(kind, label, interactionInit) {
     const beforeLogLen = sessionLogged.length;
     const beforeMsgCount = messages.size;
+    const beforeEditCounts = new Map(
+      [...messages.values()].map((m) => [m.id, m.edits.length])
+    );
     const replies = [];
     const modals = [];
     const autocomplete = [];
@@ -299,6 +306,8 @@ async function createSession(base = {}, sharedResults = []) {
           kind: "modal",
           text: json?.title ?? null,
           embeds: [],
+          v2Text: [],
+          isV2: false,
           visibility: "ephemeral",
           components: json?.components?.length ?? 0,
           files: 0,
@@ -337,7 +346,14 @@ async function createSession(base = {}, sharedResults = []) {
     const routeResult = await routeInteraction(client, interaction);
     const newMessages = [...messages.values()]
       .slice(beforeMsgCount)
-      .map((m) => ({ id: m.id, ...summarizePayload("channelPost", m.payload) }));
+      .map((m) => ({ id: m.id, ...m.initialSummary }));
+    const newEdits = [];
+    for (const m of messages.values()) {
+      const startIdx = beforeEditCounts.get(m.id) ?? 0;
+      for (const edit of m.edits.slice(startIdx)) {
+        newEdits.push({ id: m.id, ...edit });
+      }
+    }
 
     const summary = {
       label,
@@ -347,6 +363,7 @@ async function createSession(base = {}, sharedResults = []) {
       replies,
       modals,
       posts: newMessages,
+      edits: newEdits,
       autocomplete,
       logged: sessionLogged.slice(beforeLogLen),
     };
@@ -490,6 +507,26 @@ function formatSummary(summary) {
     for (const embed of post.embeds) {
       lines.push(`    embed: ${JSON.stringify(embed)}`);
     }
+    for (const line of post.v2Text || []) {
+      lines.push(`    v2: ${JSON.stringify(line)}`);
+    }
+  }
+  for (const edit of summary.edits || []) {
+    const extras = [
+      edit.components ? `${edit.components} component row(s)` : null,
+      edit.files ? `${edit.files} file(s)` : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    lines.push(
+      `  message edit ${edit.id}: ${JSON.stringify(edit.text)}${extras ? ` [${extras}]` : ""}`
+    );
+    for (const embed of edit.embeds || []) {
+      lines.push(`    embed: ${JSON.stringify(embed)}`);
+    }
+    for (const line of edit.v2Text || []) {
+      lines.push(`    v2: ${JSON.stringify(line)}`);
+    }
   }
   for (const reply of summary.replies) {
     const flag = reply.visibility === "ephemeral" ? " (ephemeral)" : "";
@@ -505,6 +542,9 @@ function formatSummary(summary) {
     for (const embed of reply.embeds) {
       lines.push(`    embed: ${JSON.stringify(embed)}`);
     }
+    for (const line of reply.v2Text || []) {
+      lines.push(`    v2: ${JSON.stringify(line)}`);
+    }
   }
   for (const choices of summary.autocomplete) {
     lines.push(`  autocomplete: ${JSON.stringify(choices)}`);
@@ -515,14 +555,19 @@ function formatSummary(summary) {
   return lines.join("\n");
 }
 
+function payloadTexts(p) {
+  return [p.text, ...(p.embeds || []), ...(p.v2Text || [])];
+}
+
 function allText(results) {
   return results
     .flatMap((r) => [
-      ...r.replies.flatMap((p) => [p.text, ...p.embeds]),
-      ...r.posts.flatMap((p) => [p.text, ...p.embeds]),
+      ...(r.replies || []).flatMap(payloadTexts),
+      ...(r.posts || []).flatMap(payloadTexts),
+      ...(r.edits || []).flatMap(payloadTexts),
     ])
     .filter(Boolean)
     .join("\n");
 }
 
-export { allText, createSession, formatSummary, runFixtureFile };
+export { allText, createSession, formatSummary, runFixtureFile, summarizePayload };

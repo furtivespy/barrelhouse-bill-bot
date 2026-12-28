@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   AttachmentBuilder,
+  InteractionContextType,
   SlashCommandBuilder,
   MessageFlags,
 } from "discord.js";
@@ -209,7 +210,7 @@ class Drop extends SlashCommand {
     this.data = new SlashCommandBuilder()
       .setName(this.help.name)
       .setDescription(this.help.description)
-      .setDMPermission(false)
+      .setContexts(InteractionContextType.Guild)
       .addSubcommand((subcommand) =>
         subcommand
           .setName("create")

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MessageFlags, PermissionsBitField } from "discord.js";
+import { InteractionContextType, MessageFlags, PermissionsBitField } from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
 import Ping from "../src/commands/slash/ping.js";
 import Settings from "../src/commands/slash/settings.js";
@@ -50,15 +50,21 @@ describe("slash command modules", () => {
 
     expect(settings.data.name).toBe("settings");
     expect(settings.conf.permLevel).toBe("Administrator");
-    expect(settings.data.toJSON().default_member_permissions).toBe(
+    const settingsJson = settings.data.toJSON();
+    expect(settingsJson.default_member_permissions).toBe(
       String(PermissionsBitField.Flags.Administrator)
     );
+    expect(settingsJson.contexts).toEqual([InteractionContextType.Guild]);
+    expect(settingsJson.dm_permission).toBeUndefined();
     expect(settings).toBeInstanceOf(Settings);
 
     expect(drop.data.name).toBe("drop");
     expect(drop.conf.permLevel).toBe("User");
     expect(drop).toBeInstanceOf(Drop);
-    expect(drop.data.toJSON().options[0].name).toBe("create");
+    const dropJson = drop.data.toJSON();
+    expect(dropJson.options[0].name).toBe("create");
+    expect(dropJson.contexts).toEqual([InteractionContextType.Guild]);
+    expect(dropJson.dm_permission).toBeUndefined();
   });
 });
 
