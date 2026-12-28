@@ -4,12 +4,20 @@ import os from "node:os";
 import path from "node:path";
 import {
   ButtonStyle,
+  ComponentType,
   InteractionContextType,
   MessageFlags,
   PermissionsBitField,
 } from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
 import DropStore from "../src/db/drops.js";
+import {
+  MAX_V2_COMPONENTS,
+  MAX_V2_TEXT_CHARS,
+  countV2Components,
+  countV2TextDisplayChars,
+  hasComponentsV2Flag,
+} from "../src/util/discordV2.js";
 import { saveImageBuffer } from "../src/util/dropImages.js";
 import {
   ALLOCATED_FIELD_LIMIT,
@@ -19,6 +27,7 @@ import {
   IN_BUTTON_PREFIX,
   DropCreateValidationError,
   buildDropComponents,
+  buildDropContainer,
   buildDropEmbed,
   buildDropMessage,
   countSignups,
@@ -33,6 +42,14 @@ import {
   signupCountsForDrop,
 } from "../src/util/dropPost.js";
 import { wizPublishCustomId } from "../src/util/dropWizard.js";
+import {
+  dropPostButtons,
+  dropPostContainer,
+  dropPostFooter,
+  dropPostMediaUrls,
+  dropPostText,
+  isValidDropV2Payload,
+} from "./helpers/dropV2.js";
 
 const TINY_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
@@ -375,7 +392,7 @@ describe("drop embed and In button rendering", () => {
     ]);
   });
 
-  test("closed posts show Closed, the allocated list, and a disabled In button", () => {
+  test("closed posts show Locked, the allocated list, and a disabled In button", () => {
     const drop = {
       id: "drop-closed",
       bottleName: "EH Taylor Small Batch",
@@ -396,17 +413,15 @@ describe("drop embed and In button rendering", () => {
       { allocated: 2, waitlisted: 1, bottleLimit: 2 },
       { signups }
     );
-    const embed = payload.embeds[0].toJSON();
+    expect(isValidDropV2Payload(payload)).toBe(true);
     expect(formatDropStatus("closed")).toBe("Locked");
-    expect(embed.footer.text).toBe("Locked");
-    expect(embed.fields).toEqual(
-      expect.arrayContaining([
-        { name: "Sign-ups", value: "2/2 in, 1 waitlisted", inline: false },
-        { name: "Allocated", value: "1. <@user-1>\n2. <@user-2>", inline: false },
-      ])
-    );
-    expect(embed.fields.some((field) => field.name === "Allocated")).toBe(true);
-    expect(payload.components[0].toJSON().components[0].disabled).toBe(true);
+    expect(dropPostFooter(payload)).toBe("Locked");
+    const text = dropPostText(payload);
+    expect(text).toContain("2/2 in, 1 waitlisted");
+    expect(text).toContain("**Allocated**\n1. <@user-1>\n2. <@user-2>");
+    const buttons = dropPostButtons(payload);
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].disabled).toBe(true);
     expect(formatAllocatedList(signups)).toBe("1. <@user-1>\n2. <@user-2>");
   });
 
@@ -419,11 +434,77 @@ describe("drop embed and In button rendering", () => {
       },
       { allocated: 1, waitlisted: 0 }
     );
-    const embed = payload.embeds[0].toJSON();
+    expect(isValidDropV2Payload(payload)).toBe(true);
     expect(formatDropStatus("canceled")).toBe("Canceled");
-    expect(embed.footer.text).toBe("Canceled");
-    expect(embed.fields.some((field) => field.name === "Allocated")).toBe(false);
-    expect(payload.components[0].toJSON().components[0].disabled).toBe(true);
+    expect(dropPostFooter(payload)).toBe("Canceled");
+    expect(dropPostText(payload)).not.toContain("**Allocated**");
+    expect(dropPostButtons(payload)[0].disabled).toBe(true);
+  });
+
+  test("Components V2 drop container renders bourbon-gold accent, gallery image, details, description, buttons, and respects Discord limits", () => {
+    const drop = {
+      id: "drop-v2",
+      bottleName: "Blanton's Gold",
+      description: "Rich caramel, vanilla, and baking spice.",
+      price: "$129.99",
+      location: "Liquor Barn New Circle",
+      bottleLimit: 12,
+      maxPerPerson: 2,
+      closeTime: "2026-10-24T18:00:00.000Z",
+      imageName: "blantons.png",
+      status: "open",
+    };
+    const payload = buildDropMessage(drop, {
+      allocated: 3,
+      allocatedBottles: 5,
+      waitlisted: 1,
+      bottleLimit: 12,
+      maxPerPerson: 2,
+    });
+
+    expect(hasComponentsV2Flag(payload)).toBe(true);
+    expect(payload.content).toBeUndefined();
+    expect(payload.embeds).toBeUndefined();
+    expect(isValidDropV2Payload(payload)).toBe(true);
+
+    const container = dropPostContainer(payload);
+    expect(container.type).toBe(ComponentType.Container);
+    expect(container.accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostMediaUrls(payload)).toEqual(["attachment://blantons.png"]);
+
+    const text = dropPostText(payload);
+    expect(text).toContain("## Blanton's Gold");
+    expect(text).toContain("**Price:** $129.99");
+    expect(text).toContain("**Pickup:** Liquor Barn New Circle");
+    expect(text).toContain("**Bottles:** 12");
+    expect(text).toContain("**Max/person:** 2");
+    expect(text).toContain("**Closes:** <t:1792864800:f> (<t:1792864800:R>)");
+    expect(text).toContain("**Sign-ups:** 5/12 bottles taken · max 2 per person · 1 waiting");
+    expect(text).toContain("Rich caramel, vanilla, and baking spice.");
+    expect(dropPostFooter(payload)).toBe("Open");
+
+    const buttons = dropPostButtons(payload);
+    expect(buttons.map((b) => b.label)).toEqual(["In", "Change quantity", "Drop out"]);
+    expect(buttons.map((b) => b.custom_id)).toEqual([
+      "drop:in:drop-v2",
+      "drop:qty:drop-v2",
+      "drop:out:drop-v2",
+    ]);
+
+    // Huge description is truncated so total TextDisplay chars stay within 4,000
+    const hugeContainer = buildDropContainer(
+      { ...drop, description: "x".repeat(5000), status: "closed" },
+      { allocated: 1, allocatedBottles: 1, waitlisted: 0, bottleLimit: 12, maxPerPerson: 2 },
+      {
+        signups: Array.from({ length: 80 }, (_, i) => ({
+          userId: `user-${String(i).padStart(18, "0")}`,
+          status: "allocated",
+          heldQty: 1,
+        })),
+      }
+    );
+    expect(countV2Components([hugeContainer])).toBeLessThanOrEqual(MAX_V2_COMPONENTS);
+    expect(countV2TextDisplayChars([hugeContainer])).toBeLessThanOrEqual(MAX_V2_TEXT_CHARS);
   });
 
   test("allocated list truncates on a whole mention, not mid-tag", () => {
@@ -559,21 +640,15 @@ describe("/drop create", () => {
       expect(store.getDrop(drop.id).messageId).toBe("msg-42");
       expect(sent).toHaveLength(1);
       expect(sent[0].files).toHaveLength(1);
-      expect(sent[0].embeds[0].toJSON().title).toBe("EH Taylor Small Batch");
-      expect(sent[0].embeds[0].toJSON().image.url).toBe(`attachment://${drop.imageName}`);
-      expect(sent[0].embeds[0].toJSON().fields).toEqual(
-        expect.arrayContaining([
-          { name: "Pickup location", value: "Liquor Barn", inline: true },
-          { name: "Limit", value: "12", inline: true },
-          { name: "Max per person", value: "1", inline: true },
-          {
-            name: "Sign-ups",
-            value: "0/12 bottles taken · max 1 per person · 0 waiting",
-            inline: false,
-          },
-        ])
-      );
-      const button = sent[0].components[0].toJSON().components[0];
+      expect(isValidDropV2Payload(sent[0])).toBe(true);
+      expect(dropPostMediaUrls(sent[0])).toEqual([`attachment://${drop.imageName}`]);
+      const sentText = dropPostText(sent[0]);
+      expect(sentText).toContain("## EH Taylor Small Batch");
+      expect(sentText).toContain("**Pickup:** Liquor Barn");
+      expect(sentText).toContain("**Bottles:** 12");
+      expect(sentText).toContain("**Max/person:** 1");
+      expect(sentText).toContain("0/12 bottles taken · max 1 per person · 0 waiting");
+      const button = dropPostButtons(sent[0])[0];
       expect(button.label).toBe("In");
       expect(button.custom_id).toBe(inButtonCustomId(drop.id));
       expect(privates[0].content).toContain("https://discord.com/channels/guild-1/channel-9/msg-42");
@@ -646,7 +721,8 @@ describe("/drop create", () => {
       expect(drop.messageId).toBe("msg-send-7");
       expect(store.getDrop(drop.id).messageId).toBe("msg-send-7");
       expect(sent).toHaveLength(1);
-      expect(sent[0].embeds[0].toJSON().title).toBe("Weller Antique");
+      expect(isValidDropV2Payload(sent[0])).toBe(true);
+      expect(dropPostText(sent[0])).toContain("## Weller Antique");
       expect(privates[0].content).toBe(
         "Drop posted in <#channel-9>. https://discord.com/channels/guild-1/channel-9/msg-send-7"
       );

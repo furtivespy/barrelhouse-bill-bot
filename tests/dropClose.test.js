@@ -10,6 +10,12 @@ import { DropCloser, MAX_TIMEOUT_MS } from "../src/util/dropCloser.js";
 import { saveImageBuffer } from "../src/util/dropImages.js";
 import { formatDropSettleReply, inButtonCustomId } from "../src/util/dropPost.js";
 import { wizPublishCustomId } from "../src/util/dropWizard.js";
+import {
+  dropPostButtons,
+  dropPostFooter,
+  dropPostText,
+  isValidDropV2Payload,
+} from "./helpers/dropV2.js";
 
 const TINY_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
@@ -261,14 +267,11 @@ describe("/drop close and /drop cancel", () => {
     });
     expect(interaction.channelEdits).toHaveLength(1);
     expect(interaction.channelEdits[0].messageId).toBe("msg-drop");
-    const embed = interaction.channelEdits[0].payload.embeds[0].toJSON();
-    expect(embed.footer.text).toBe("Locked");
-    expect(embed.fields).toEqual(
-      expect.arrayContaining([
-        { name: "Allocated", value: "1. <@user-1>\n2. <@user-2>", inline: false },
-      ])
-    );
-    const button = interaction.channelEdits[0].payload.components[0].toJSON().components[0];
+    const editPayload = interaction.channelEdits[0].payload;
+    expect(isValidDropV2Payload(editPayload)).toBe(true);
+    expect(dropPostFooter(editPayload)).toBe("Locked");
+    expect(dropPostText(editPayload)).toContain("**Allocated**\n1. <@user-1>\n2. <@user-2>");
+    const button = dropPostButtons(editPayload)[0];
     expect(button.label).toBe("In");
     expect(button.disabled).toBe(true);
     expect(button.style).toBe(ButtonStyle.Success);
@@ -285,12 +288,11 @@ describe("/drop close and /drop cancel", () => {
 
     expect(result.drop.status).toBe("canceled");
     expect(privatePayload(interaction)).toEqual({ content: "Drop canceled." });
-    const embed = interaction.channelEdits[0].payload.embeds[0].toJSON();
-    expect(embed.footer.text).toBe("Canceled");
-    expect(embed.fields.some((field) => field.name === "Allocated")).toBe(false);
-    expect(interaction.channelEdits[0].payload.components[0].toJSON().components[0].disabled).toBe(
-      true
-    );
+    const editPayload = interaction.channelEdits[0].payload;
+    expect(isValidDropV2Payload(editPayload)).toBe(true);
+    expect(dropPostFooter(editPayload)).toBe("Canceled");
+    expect(dropPostText(editPayload)).not.toContain("**Allocated**");
+    expect(dropPostButtons(editPayload)[0].disabled).toBe(true);
     store.close();
   });
 
@@ -460,8 +462,9 @@ describe("/drop close and /drop cancel", () => {
 
     expect(privatePayload(retry)).toEqual({ content: "That drop is already locked." });
     expect(retry.channelEdits).toHaveLength(1);
-    expect(retry.channelEdits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
-    expect(retry.channelEdits[0].payload.components[0].toJSON().components[0].disabled).toBe(true);
+    expect(isValidDropV2Payload(retry.channelEdits[0].payload)).toBe(true);
+    expect(dropPostFooter(retry.channelEdits[0].payload)).toBe("Locked");
+    expect(dropPostButtons(retry.channelEdits[0].payload)[0].disabled).toBe(true);
     store.close();
   });
 
@@ -485,11 +488,13 @@ describe("/drop close and /drop cancel", () => {
     );
 
     expect(store.getDrop(drop.id).status).toBe("closed");
-    expect(edits[0].embeds[0].toJSON().footer.text).toBe("Locked");
-    expect(edits[0].components[0].toJSON().components[0].disabled).toBe(true);
-    const allocated = edits[0].embeds[0].toJSON().fields.find((field) => field.name === "Allocated");
-    expect(allocated.value).toContain("<@user-1>");
-    expect(allocated.value).toContain("<@user-2>");
+    expect(isValidDropV2Payload(edits[0])).toBe(true);
+    expect(dropPostFooter(edits[0])).toBe("Locked");
+    expect(dropPostButtons(edits[0])[0].disabled).toBe(true);
+    const text = dropPostText(edits[0]);
+    expect(text).toContain("**Allocated**");
+    expect(text).toContain("<@user-1>");
+    expect(text).toContain("<@user-2>");
     store.close();
   });
 });
@@ -511,14 +516,10 @@ describe("DropCloser", () => {
     expect(store.getDrop(drop.id).status).toBe("closed");
     expect(edits).toHaveLength(1);
     expect(edits[0].messageId).toBe("msg-drop");
-    const embed = edits[0].payload.embeds[0].toJSON();
-    expect(embed.footer.text).toBe("Locked");
-    expect(embed.fields).toEqual(
-      expect.arrayContaining([
-        { name: "Allocated", value: "1. <@user-1>\n2. <@user-2>", inline: false },
-      ])
-    );
-    expect(edits[0].payload.components[0].toJSON().components[0].disabled).toBe(true);
+    expect(isValidDropV2Payload(edits[0].payload)).toBe(true);
+    expect(dropPostFooter(edits[0].payload)).toBe("Locked");
+    expect(dropPostText(edits[0].payload)).toContain("**Allocated**\n1. <@user-1>\n2. <@user-2>");
+    expect(dropPostButtons(edits[0].payload)[0].disabled).toBe(true);
     expect(clock.size).toBe(0);
     closer.stop();
     store.close();
@@ -669,8 +670,9 @@ describe("DropCloser", () => {
       expect(drop.status).toBe("closed");
       expect(store.getDrop(drop.id).status).toBe("closed");
       expect(edits[0].messageId).toBe("msg-create");
-      expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
-      expect(edits[0].payload.components[0].toJSON().components[0].disabled).toBe(true);
+      expect(isValidDropV2Payload(edits[0].payload)).toBe(true);
+      expect(dropPostFooter(edits[0].payload)).toBe("Locked");
+      expect(dropPostButtons(edits[0].payload)[0].disabled).toBe(true);
       expect(privates[0].content).toContain("Drop posted in <#channel-1> and locked");
     } finally {
       client.dropCloser.stop();
@@ -728,7 +730,8 @@ describe("DropCloser", () => {
     const closer = new DropCloser(channelClient(store, edits));
     await closer.closeDueDrop(drop.id);
     expect(edits).toHaveLength(1);
-    expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
+    expect(isValidDropV2Payload(edits[0].payload)).toBe(true);
+    expect(dropPostFooter(edits[0].payload)).toBe("Locked");
     store.close();
   });
 
@@ -804,8 +807,9 @@ describe("DropCloser", () => {
 
     await clock.advance(1_000);
     expect(edits).toHaveLength(1);
-    expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
-    expect(edits[0].payload.components[0].toJSON().components[0].disabled).toBe(true);
+    expect(isValidDropV2Payload(edits[0].payload)).toBe(true);
+    expect(dropPostFooter(edits[0].payload)).toBe("Locked");
+    expect(dropPostButtons(edits[0].payload)[0].disabled).toBe(true);
     closer.stop();
     store.close();
   });
@@ -886,8 +890,9 @@ describe("DropCloser", () => {
       const drop = await command.button(interaction);
 
       expect(drop.status).toBe("closed");
-      expect(postedPayload.embeds[0].toJSON().footer.text).toBe("Locked");
-      expect(postedPayload.components[0].toJSON().components[0].disabled).toBe(true);
+      expect(isValidDropV2Payload(postedPayload)).toBe(true);
+      expect(dropPostFooter(postedPayload)).toBe("Locked");
+      expect(dropPostButtons(postedPayload)[0].disabled).toBe(true);
       expect(privates[0].content).toContain("Drop posted in <#channel-1> and locked");
     } finally {
       client.dropCloser.stop();

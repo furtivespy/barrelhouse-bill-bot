@@ -29,6 +29,7 @@ import {
   pickSelectCustomId,
   qtyButtonCustomId,
 } from "../src/util/dropPost.js";
+import { dropPostButtons, dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
 
 function silentLogger() {
   return {
@@ -382,10 +383,9 @@ describe("breadth-first allocation, redistribution, and audit trail", () => {
     expect(formatJoinReply(joined)).toBe("You're in (#1)");
 
     const msg = buildStoredDropMessage(store, drop);
-    expect(msg.components[0].toJSON().components).toHaveLength(1);
-    expect(msg.embeds[0].toJSON().fields.find((f) => f.name === "Sign-ups").value).toBe(
-      "1/2 in, 0 waitlisted"
-    );
+    expect(isValidDropV2Payload(msg)).toBe(true);
+    expect(dropPostButtons(msg)).toHaveLength(1);
+    expect(dropPostText(msg)).toContain("**Sign-ups:** 1/2 in, 0 waitlisted");
     store.close();
   });
 });

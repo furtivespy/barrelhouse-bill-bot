@@ -2,8 +2,15 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ContainerBuilder,
   EmbedBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  MessageFlags,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
   StringSelectMenuBuilder,
+  TextDisplayBuilder,
 } from "discord.js";
 import path from "node:path";
 import {
@@ -16,6 +23,7 @@ import {
   optionalTimestamp,
   requiredText,
 } from "../db/drops.js";
+import { MAX_V2_TEXT_CHARS, truncateText } from "./discordV2.js";
 import { buildDropImageAttachment } from "./dropImages.js";
 import {
   DEFAULT_TIME_ZONE,
@@ -564,6 +572,119 @@ function buildDropEmbed(drop, counts = {}, { signups } = {}) {
   return embed;
 }
 
+function buildDropContainer(drop, counts = {}, { signups } = {}) {
+  const maxPerPerson = counts.maxPerPerson ?? drop.maxPerPerson ?? null;
+  const signupCounts = {
+    allocated: counts.allocated ?? 0,
+    waitlisted: counts.waitlisted ?? 0,
+    bottleLimit: counts.bottleLimit ?? drop.bottleLimit ?? null,
+    maxPerPerson,
+    allocatedBottles: counts.allocatedBottles,
+  };
+
+  const container = new ContainerBuilder().setAccentColor(DROP_EMBED_COLOR);
+
+  const title = truncateText(drop.bottleName || "Bottle Drop", 256);
+  const headerText = `## ${title}`;
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText));
+
+  const imageName =
+    drop.imageName || (drop.imagePath ? path.basename(drop.imagePath) : null);
+  if (imageName) {
+    const item = new MediaGalleryItemBuilder().setURL(`attachment://${imageName}`);
+    if (drop.bottleName) {
+      item.setDescription(truncateText(drop.bottleName, 1024));
+    }
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(item));
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+  );
+
+  const detailItems = [];
+  if (drop.price) {
+    detailItems.push(`**Price:** ${truncateText(drop.price, 100)}`);
+  }
+  if (drop.location) {
+    detailItems.push(`**Pickup:** ${truncateText(drop.location, 200)}`);
+  }
+  if (signupCounts.bottleLimit != null) {
+    detailItems.push(`**Bottles:** ${signupCounts.bottleLimit}`);
+  }
+  if (maxPerPerson != null) {
+    detailItems.push(`**Max/person:** ${maxPerPerson}`);
+  }
+
+  const detailLines = [];
+  if (detailItems.length > 0) {
+    detailLines.push(detailItems.join(" · "));
+  }
+  if (drop.closeTime) {
+    detailLines.push(`**Closes:** ${discordTimestamp(drop.closeTime)}`);
+  }
+  const signupLine = `**Sign-ups:** ${formatSignupCounts(signupCounts)}`;
+  const detailsText =
+    detailLines.length > 0 ? `${detailLines.join("\n")}\n\n${signupLine}` : signupLine;
+
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(detailsText));
+
+  let closedText = null;
+  if (drop.status === "closed") {
+    const allocatedLines = formatAllocatedList(signups ?? [], {
+      showQuantity: maxPerPerson != null,
+    });
+    const closedParts = [`**Allocated**\n${allocatedLines}`];
+    if (signupCounts.bottleLimit != null) {
+      const taken =
+        maxPerPerson != null
+          ? (signupCounts.allocatedBottles ?? signupCounts.allocated)
+          : signupCounts.allocated;
+      const leftOver = Math.max(0, signupCounts.bottleLimit - taken);
+      if (leftOver > 0) {
+        closedParts.push(`**Bottles left over:** ${leftOver} ${bottleWord(leftOver)}`);
+      }
+    }
+    closedText = closedParts.join("\n\n");
+  }
+
+  const footerText = `-# ${formatDropStatus(drop.status)}`;
+
+  if (drop.description) {
+    const reservedChars =
+      headerText.length +
+      detailsText.length +
+      (closedText ? closedText.length : 0) +
+      footerText.length;
+    const descBudget = Math.max(0, MAX_V2_TEXT_CHARS - reservedChars);
+    const descriptionText = truncateText(drop.description, descBudget);
+    if (descriptionText) {
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(descriptionText));
+    }
+  }
+
+  if (closedText) {
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    );
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(closedText));
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+  );
+
+  const actionRows = buildDropComponents(drop.id, {
+    disabled: !isDropOpen(drop),
+    maxPerPerson,
+  });
+  container.addActionRowComponents(...actionRows);
+
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(footerText));
+
+  return container;
+}
+
 function isDropOpen(drop) {
   return !drop?.status || drop.status === "open";
 }
@@ -582,11 +703,8 @@ function buildDropMessage(
       ? { ...drop, imageName: attachment.name }
       : drop;
   const payload = {
-    embeds: [buildDropEmbed(effectiveDrop, counts, { signups })],
-    components: buildDropComponents(drop.id, {
-      disabled: !isDropOpen(drop),
-      maxPerPerson: drop.maxPerPerson ?? null,
-    }),
+    flags: MessageFlags.IsComponentsV2,
+    components: [buildDropContainer(effectiveDrop, counts, { signups })],
   };
   if (attachment) {
     payload.files = [attachment];
@@ -729,6 +847,7 @@ export {
   buildQuantitySelectComponents,
   buildDropOutConfirmComponents,
   buildDropEmbed,
+  buildDropContainer,
   buildDropMessage,
   buildStoredDropMessage,
   editDropPost,
