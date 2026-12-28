@@ -19,6 +19,7 @@ import {
 } from "../src/util/dropMod.js";
 import { inButtonCustomId } from "../src/util/dropPost.js";
 import { wizPublishCustomId } from "../src/util/dropWizard.js";
+import { dropPostButtons, dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
 import { buildLevelCache, permlevel } from "../src/util/permissions.js";
 import { DEFAULT_SETTINGS, getSettings, writeSettings } from "../src/util/settings.js";
 import { memoryStore } from "./helpers/memoryStore.js";
@@ -692,11 +693,9 @@ describe("MVP mod role and drop channel integration", () => {
 
       const dropChannel = harness.channels.get("ch-drops");
       const finalEdit = dropChannel.edits.at(-1).payload;
-      const allocatedField = finalEdit.embeds[0]
-        .toJSON()
-        .fields.find((f) => f.name === "Allocated");
-      expect(allocatedField.value).toBe("1. <@user-2> ×1\n2. <@user-3> ×1");
-      expect(finalEdit.components[0].toJSON().components[0].disabled).toBe(true);
+      expect(isValidDropV2Payload(finalEdit)).toBe(true);
+      expect(dropPostText(finalEdit)).toContain("**Allocated**\n1. <@user-2> ×1\n2. <@user-3> ×1");
+      expect(dropPostButtons(finalEdit)[0].disabled).toBe(true);
     } finally {
       harness.close();
     }

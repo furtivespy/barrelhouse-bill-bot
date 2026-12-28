@@ -19,6 +19,7 @@ import {
   maxModalCustomId,
 } from "../src/util/dropMod.js";
 import {
+  buildDropContainer,
   buildDropEmbed,
   buildStoredDropMessage,
   formatMaxRaiseAnnouncement,
@@ -27,6 +28,7 @@ import {
   pickSelectCustomId,
   qtyButtonCustomId,
 } from "../src/util/dropPost.js";
+import { dropPostFooter, dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
 
 function silentLogger() {
   return {
@@ -433,8 +435,8 @@ describe("/drop max command", () => {
 
     // Drop post was updated to show max 3
     expect(interaction.channelEdits).toHaveLength(1);
-    const embed = interaction.channelEdits[0].payload.embeds[0].toJSON();
-    expect(embed.fields.find((f) => f.name === "Sign-ups").value).toContain("max 3 per person");
+    expect(isValidDropV2Payload(interaction.channelEdits[0].payload)).toBe(true);
+    expect(dropPostText(interaction.channelEdits[0].payload)).toContain("max 3 per person");
 
     // Public reply to drop post with no ping
     expect(interaction.channelSends).toHaveLength(1);
@@ -730,10 +732,12 @@ describe("Locking wording, leftovers, and auto-close audit", () => {
     await command.execute(closeCall);
 
     expect(privatePayload(closeCall).content).toBe("Drop locked. Final allocated list posted.");
-    const embed = closeCall.channelEdits[0].payload.embeds[0].toJSON();
-    expect(embed.footer.text).toBe("Locked");
-    expect(embed.fields.find((f) => f.name === "Allocated").value).toBe("1. <@sam> ×2\n2. <@alex> ×1");
-    expect(embed.fields.find((f) => f.name === "Bottles left over").value).toBe("2 bottles");
+    const closeEdit = closeCall.channelEdits[0].payload;
+    expect(isValidDropV2Payload(closeEdit)).toBe(true);
+    expect(dropPostFooter(closeEdit)).toBe("Locked");
+    const closeText = dropPostText(closeEdit);
+    expect(closeText).toContain("**Allocated**\n1. <@sam> ×2\n2. <@alex> ×1");
+    expect(closeText).toContain("**Bottles left over:** 2 bottles");
 
     // In, Change quantity, Drop out, Change max, and picker all say "This drop is locked."
     for (const customId of [
@@ -761,6 +765,12 @@ describe("Locking wording, leftovers, and auto-close audit", () => {
       { signups: store.listSignups(drop.id) }
     ).toJSON();
     expect(fullEmbed.fields.find((f) => f.name === "Bottles left over")).toBeUndefined();
+    const fullContainer = buildDropContainer(
+      { ...drop, status: "closed", bottleLimit: 3 },
+      { allocated: 2, waitlisted: 0, allocatedBottles: 3, bottleLimit: 3, maxPerPerson: 2 },
+      { signups: store.listSignups(drop.id) }
+    );
+    expect(dropPostText({ components: [fullContainer] })).not.toContain("Bottles left over");
 
     // buildModListPayload hides Change max once locked
     const modList = buildModListPayload(store.getDrop(drop.id), store.listSignups(drop.id));
@@ -800,7 +810,8 @@ describe("Locking wording, leftovers, and auto-close audit", () => {
 
     await closer.closeDueDrop(drop.id);
     expect(store.getDrop(drop.id).status).toBe("closed");
-    expect(edits[0].payload.embeds[0].toJSON().footer.text).toBe("Locked");
+    expect(isValidDropV2Payload(edits[0].payload)).toBe(true);
+    expect(dropPostFooter(edits[0].payload)).toBe("Locked");
     const lockEvent = store.listDropEvents(drop.id).find((e) => e.kind === "lock");
     expect(lockEvent).toMatchObject({
       kind: "lock",
@@ -965,14 +976,13 @@ describe("FUR-364 multi-connection concurrency tests", () => {
 
       // Final posted list matches the stored allocation exactly
       const posted = buildStoredDropMessage(parent, parent.getDrop(drop.id));
-      const embed = posted.embeds[0].toJSON();
-      expect(embed.footer.text).toBe("Locked");
-      const allocatedField = embed.fields.find((f) => f.name === "Allocated").value;
+      expect(isValidDropV2Payload(posted)).toBe(true);
+      expect(dropPostFooter(posted)).toBe("Locked");
       const expectedLines = parent
         .listSignups(drop.id, { status: "allocated" })
         .map((row, idx) => `${idx + 1}. <@${row.userId}> ×${row.heldQty}`)
         .join("\n");
-      expect(allocatedField).toBe(expectedLines);
+      expect(dropPostText(posted)).toContain(`**Allocated**\n${expectedLines}`);
     } finally {
       parent.close();
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

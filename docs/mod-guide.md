@@ -42,7 +42,7 @@ You can also pass any of the existing options (`bottle`, `price`, `store`, `limi
 3. **Pickup details** (popup): pickup location (required, ≤100 chars) and optional close time (`YYYY-MM-DD HH:MM` in the bot's configured timezone, default `America/New_York`, or ISO 8601 with `Z`/offset).
 4. **Counts** (popup): total bottle count (required, 1–1000) and max per person (required, 1–25, default 1).
 5. **Preview** (private): shows the exact embed (with picture, Pickup location, Limit, and Max per person) and member buttons, plus **Publish**, **Back**, **Cancel**, and an **Edit a step...** selector. If the close time is already in the past, a warning is shown on the preview and publishing locks the drop immediately.
-6. **Publish**: posts to the server's configured `dropChannel` (or the current channel), saves the drop as `open`, schedules auto-close if set, and privately confirms with a link to the post.
+6. **Publish**: posts a Components V2 drop card (with the bottle picture, details, live sign-up counts, and member buttons) to the server's configured `dropChannel` (or the current channel), saves the drop as `open`, schedules auto-close if set, and privately confirms with a link to the post.
 
 **Drafts:** Your wizard progress is saved privately per mod per server in SQLite for 24 hours. If Discord times out or the bot restarts, run `/drop create` again to **Resume draft** or **Start over**. Clicking **Cancel** deletes the draft and its uploaded image. Only the mod who started a draft can view, edit, or publish it.
 

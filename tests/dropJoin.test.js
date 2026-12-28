@@ -15,6 +15,7 @@ import {
   formatSignupCounts,
   inButtonCustomId,
 } from "../src/util/dropPost.js";
+import { dropPostButtons, dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
 
 function silentLogger() {
   return {
@@ -110,7 +111,10 @@ function privatePayload(interaction) {
 }
 
 function signupField(payload) {
-  return payload.embeds[0].toJSON().fields.find((field) => field.name === "Sign-ups").value;
+  const line = dropPostText(payload)
+    .split("\n")
+    .find((entry) => entry.startsWith("**Sign-ups:** "));
+  return line ? line.slice("**Sign-ups:** ".length) : null;
 }
 
 async function pressIn(command, dropId, userId, extras = {}) {
@@ -553,7 +557,8 @@ describe("In button handler", () => {
       formatSignupCounts({ allocated: 2, waitlisted: 1, bottleLimit: 2 }),
       formatSignupCounts({ allocated: 2, waitlisted: 1, bottleLimit: 2 }),
     ]);
-    expect(first.interaction.edits[0].components[0].toJSON().components[0].custom_id).toBe(
+    expect(isValidDropV2Payload(first.interaction.edits[0])).toBe(true);
+    expect(dropPostButtons(first.interaction.edits[0])[0].custom_id).toBe(
       inButtonCustomId(drop.id)
     );
     store.close();
@@ -666,8 +671,8 @@ describe("In button handler", () => {
 
     expect(interaction.channelEdits).toHaveLength(1);
     expect(interaction.channelEdits[0].messageId).toBe("msg-42");
-    const embed = interaction.channelEdits[0].payload.embeds[0].toJSON();
-    expect(embed.fields.find((field) => field.name === "Sign-ups").value).toBe("1/4 in, 0 waitlisted");
+    expect(isValidDropV2Payload(interaction.channelEdits[0].payload)).toBe(true);
+    expect(signupField(interaction.channelEdits[0].payload)).toBe("1/4 in, 0 waitlisted");
     store.close();
   });
 

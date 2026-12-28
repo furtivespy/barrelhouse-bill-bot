@@ -22,6 +22,7 @@ import {
   saveImageBuffer,
 } from "../src/util/dropImages.js";
 import { buildDropEmbed } from "../src/util/dropPost.js";
+import { dropPostMediaUrls, isValidDropV2Payload } from "./helpers/dropV2.js";
 import {
   buildWizardStepPayload,
   editModalCustomId,
@@ -760,6 +761,13 @@ describe("/drop edit", () => {
       await command.modal(countsBefore);
       expect(store.getDrop(drop.id).maxPerPerson).toBe(3);
       expect(store.getDrop(drop.id).bottleLimit).toBe(4);
+      // Non-picture edit updates V2 post in place and keeps existing attachment reference without re-uploading
+      expect(isValidDropV2Payload(channelEdits.at(-1).payload)).toBe(true);
+      expect(dropPostMediaUrls(channelEdits.at(-1).payload)).toEqual([
+        `attachment://${saved.imageName}`,
+      ]);
+      expect(channelEdits.at(-1).payload.files).toBeUndefined();
+      expect(channelEdits.at(-1).payload.attachments).toBeUndefined();
 
       // Members sign up: 3 bottles held by u1, 1 by u2 (4 held total, 2 waiting for u2)
       store.joinSignup(drop.id, "u1", { quantity: 3 });
@@ -811,6 +819,10 @@ describe("/drop edit", () => {
       expect(fs.existsSync(resolveStoredImagePath(dataDir, afterPicDrop.imagePath))).toBe(true);
       expect(channelEdits.at(-1).payload.files).toHaveLength(1);
       expect(channelEdits.at(-1).payload.attachments).toEqual([]);
+      expect(isValidDropV2Payload(channelEdits.at(-1).payload)).toBe(true);
+      expect(dropPostMediaUrls(channelEdits.at(-1).payload)).toEqual([
+        `attachment://${afterPicDrop.imageName}`,
+      ]);
 
       // Audit events recorded
       const modEditEvents = store
