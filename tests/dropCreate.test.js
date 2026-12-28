@@ -505,6 +505,45 @@ describe("drop embed and In button rendering", () => {
     );
     expect(countV2Components([hugeContainer])).toBeLessThanOrEqual(MAX_V2_COMPONENTS);
     expect(countV2TextDisplayChars([hugeContainer])).toBeLessThanOrEqual(MAX_V2_TEXT_CHARS);
+
+    // Suppresses mentions in V2 TextDisplay blocks
+    expect(payload.allowedMentions).toEqual({ parse: [] });
+
+    // Whitespace-only bottleName/description/price/location never produce empty TextDisplay or blank alt text
+    const blankFieldsPayload = buildDropMessage(
+      {
+        id: "drop-blank",
+        bottleName: "   ",
+        description: "   \n  ",
+        price: "  ",
+        location: "\t",
+        imageName: "bottle.png",
+        status: "open",
+      },
+      { allocated: 0, waitlisted: 0 }
+    );
+    expect(isValidDropV2Payload(blankFieldsPayload)).toBe(true);
+    expect(dropPostText(blankFieldsPayload)).toContain("## Bottle Drop");
+    const galleryComp = dropPostContainer(blankFieldsPayload).components.find(
+      (c) => c.type === ComponentType.MediaGallery
+    );
+    expect(galleryComp.items[0].description).toBeUndefined();
+
+    // Missing on-disk image with includeImage: true omits MediaGallery rather than emitting a broken attachment://
+    const missingImgPayload = buildDropMessage(
+      {
+        id: "drop-missing-img",
+        bottleName: "Weller",
+        imagePath: "drop-images/does-not-exist.png",
+        imageName: "does-not-exist.png",
+        status: "open",
+      },
+      { allocated: 0, waitlisted: 0 },
+      { dataDir: os.tmpdir(), includeImage: true }
+    );
+    expect(isValidDropV2Payload(missingImgPayload)).toBe(true);
+    expect(missingImgPayload.files).toBeUndefined();
+    expect(dropPostMediaUrls(missingImgPayload)).toEqual([]);
   });
 
   test("allocated list truncates on a whole mention, not mid-tag", () => {

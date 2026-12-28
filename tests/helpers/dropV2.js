@@ -53,6 +53,8 @@ function isValidDropV2Payload(payload) {
     hasComponentsV2Flag(payload) &&
     payload?.content === undefined &&
     payload?.embeds === undefined &&
+    Array.isArray(payload?.allowedMentions?.parse) &&
+    payload.allowedMentions.parse.length === 0 &&
     Array.isArray(payload?.components) &&
     payload.components.length === 1 &&
     dropPostContainer(payload)?.type === ComponentType.Container &&

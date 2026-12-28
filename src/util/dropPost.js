@@ -490,7 +490,7 @@ function buildDropOutConfirmComponents(dropId) {
   ];
 }
 
-function buildDropEmbed(drop, counts = {}, { signups } = {}) {
+function resolveDropRenderState(drop, counts = {}) {
   const maxPerPerson = counts.maxPerPerson ?? drop.maxPerPerson ?? null;
   const signupCounts = {
     allocated: counts.allocated ?? 0,
@@ -499,6 +499,24 @@ function buildDropEmbed(drop, counts = {}, { signups } = {}) {
     maxPerPerson,
     allocatedBottles: counts.allocatedBottles,
   };
+  let leftOver = 0;
+  if (drop.status === "closed" && signupCounts.bottleLimit != null) {
+    const taken =
+      maxPerPerson != null
+        ? (signupCounts.allocatedBottles ?? signupCounts.allocated)
+        : signupCounts.allocated;
+    leftOver = Math.max(0, signupCounts.bottleLimit - taken);
+  }
+  const imageName =
+    drop.imageName || (drop.imagePath ? path.basename(drop.imagePath) : null);
+  return { maxPerPerson, signupCounts, leftOver, imageName };
+}
+
+function buildDropEmbed(drop, counts = {}, { signups } = {}) {
+  const { maxPerPerson, signupCounts, leftOver, imageName } = resolveDropRenderState(
+    drop,
+    counts
+  );
   const embed = new EmbedBuilder()
     .setTitle(drop.bottleName)
     .setColor(DROP_EMBED_COLOR)
@@ -547,25 +565,16 @@ function buildDropEmbed(drop, counts = {}, { signups } = {}) {
       value: formatAllocatedList(signups ?? [], { showQuantity: maxPerPerson != null }),
       inline: false,
     });
-    if (signupCounts.bottleLimit != null) {
-      const taken =
-        maxPerPerson != null
-          ? (signupCounts.allocatedBottles ?? signupCounts.allocated)
-          : signupCounts.allocated;
-      const leftOver = Math.max(0, signupCounts.bottleLimit - taken);
-      if (leftOver > 0) {
-        fields.push({
-          name: "Bottles left over",
-          value: `${leftOver} ${bottleWord(leftOver)}`,
-          inline: true,
-        });
-      }
+    if (leftOver > 0) {
+      fields.push({
+        name: "Bottles left over",
+        value: `${leftOver} ${bottleWord(leftOver)}`,
+        inline: true,
+      });
     }
   }
   embed.addFields(fields);
 
-  const imageName =
-    drop.imageName || (drop.imagePath ? path.basename(drop.imagePath) : null);
   if (imageName) {
     embed.setImage(`attachment://${imageName}`);
   }
@@ -573,27 +582,23 @@ function buildDropEmbed(drop, counts = {}, { signups } = {}) {
 }
 
 function buildDropContainer(drop, counts = {}, { signups } = {}) {
-  const maxPerPerson = counts.maxPerPerson ?? drop.maxPerPerson ?? null;
-  const signupCounts = {
-    allocated: counts.allocated ?? 0,
-    waitlisted: counts.waitlisted ?? 0,
-    bottleLimit: counts.bottleLimit ?? drop.bottleLimit ?? null,
-    maxPerPerson,
-    allocatedBottles: counts.allocatedBottles,
-  };
+  const { maxPerPerson, signupCounts, leftOver, imageName } = resolveDropRenderState(
+    drop,
+    counts
+  );
 
   const container = new ContainerBuilder().setAccentColor(DROP_EMBED_COLOR);
 
-  const title = truncateText(drop.bottleName || "Bottle Drop", 256);
+  const trimmedBottleName =
+    typeof drop.bottleName === "string" ? drop.bottleName.trim() : "";
+  const title = truncateText(trimmedBottleName || "Bottle Drop", 256);
   const headerText = `## ${title}`;
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText));
 
-  const imageName =
-    drop.imageName || (drop.imagePath ? path.basename(drop.imagePath) : null);
   if (imageName) {
     const item = new MediaGalleryItemBuilder().setURL(`attachment://${imageName}`);
-    if (drop.bottleName) {
-      item.setDescription(truncateText(drop.bottleName, 1024));
+    if (trimmedBottleName) {
+      item.setDescription(truncateText(trimmedBottleName, 1024));
     }
     container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(item));
   }
@@ -602,12 +607,14 @@ function buildDropContainer(drop, counts = {}, { signups } = {}) {
     new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
   );
 
+  const trimmedPrice = typeof drop.price === "string" ? drop.price.trim() : "";
+  const trimmedLocation = typeof drop.location === "string" ? drop.location.trim() : "";
   const detailItems = [];
-  if (drop.price) {
-    detailItems.push(`**Price:** ${truncateText(drop.price, 100)}`);
+  if (trimmedPrice) {
+    detailItems.push(`**Price:** ${truncateText(trimmedPrice, 100)}`);
   }
-  if (drop.location) {
-    detailItems.push(`**Pickup:** ${truncateText(drop.location, 200)}`);
+  if (trimmedLocation) {
+    detailItems.push(`**Pickup:** ${truncateText(trimmedLocation, 200)}`);
   }
   if (signupCounts.bottleLimit != null) {
     detailItems.push(`**Bottles:** ${signupCounts.bottleLimit}`);
@@ -635,29 +642,24 @@ function buildDropContainer(drop, counts = {}, { signups } = {}) {
       showQuantity: maxPerPerson != null,
     });
     const closedParts = [`**Allocated**\n${allocatedLines}`];
-    if (signupCounts.bottleLimit != null) {
-      const taken =
-        maxPerPerson != null
-          ? (signupCounts.allocatedBottles ?? signupCounts.allocated)
-          : signupCounts.allocated;
-      const leftOver = Math.max(0, signupCounts.bottleLimit - taken);
-      if (leftOver > 0) {
-        closedParts.push(`**Bottles left over:** ${leftOver} ${bottleWord(leftOver)}`);
-      }
+    if (leftOver > 0) {
+      closedParts.push(`**Bottles left over:** ${leftOver} ${bottleWord(leftOver)}`);
     }
     closedText = closedParts.join("\n\n");
   }
 
   const footerText = `-# ${formatDropStatus(drop.status)}`;
 
-  if (drop.description) {
+  const trimmedDescription =
+    typeof drop.description === "string" ? drop.description.trim() : "";
+  if (trimmedDescription) {
     const reservedChars =
       headerText.length +
       detailsText.length +
       (closedText ? closedText.length : 0) +
       footerText.length;
     const descBudget = Math.max(0, MAX_V2_TEXT_CHARS - reservedChars);
-    const descriptionText = truncateText(drop.description, descBudget);
+    const descriptionText = truncateText(trimmedDescription, descBudget);
     if (descriptionText) {
       container.addTextDisplayComponents(new TextDisplayBuilder().setContent(descriptionText));
     }
@@ -698,13 +700,16 @@ function buildDropMessage(
     includeImage && dataDir && drop?.imagePath
       ? buildDropImageAttachment(dataDir, drop)
       : null;
-  const effectiveDrop =
-    attachment && !drop.imageName
-      ? { ...drop, imageName: attachment.name }
-      : drop;
+  let effectiveDrop = drop;
+  if (attachment && !drop.imageName) {
+    effectiveDrop = { ...drop, imageName: attachment.name };
+  } else if (includeImage && !attachment) {
+    effectiveDrop = { ...drop, imagePath: null, imageName: null };
+  }
   const payload = {
     flags: MessageFlags.IsComponentsV2,
     components: [buildDropContainer(effectiveDrop, counts, { signups })],
+    allowedMentions: { parse: [] },
   };
   if (attachment) {
     payload.files = [attachment];
