@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   ButtonStyle,
+  InteractionContextType,
   MessageFlags,
   PermissionsBitField,
 } from "discord.js";
@@ -464,7 +465,8 @@ describe("/drop create", () => {
     expect(command.data.name).toBe(DROP_COMMAND_NAME);
     expect(command.conf.permLevel).toBe("User");
     expect(json.default_member_permissions).toBeUndefined();
-    expect(json.dm_permission).toBe(false);
+    expect(json.contexts).toEqual([InteractionContextType.Guild]);
+    expect(json.dm_permission).toBeUndefined();
 
     const create = json.options.find((option) => option.name === "create");
     expect(create).toBeDefined();
