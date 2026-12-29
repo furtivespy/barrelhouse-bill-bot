@@ -28,7 +28,12 @@ import {
   pickSelectCustomId,
   qtyButtonCustomId,
 } from "../src/util/dropPost.js";
-import { dropPostFooter, dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
+import {
+  dropPostFooter,
+  dropPostText,
+  dropV2SelectMenus,
+  isValidDropV2Payload,
+} from "./helpers/dropV2.js";
 
 function silentLogger() {
   return {
@@ -536,7 +541,8 @@ describe("/drop max command", () => {
       isMod: false,
     });
     await command.button(qtyClick);
-    const select = privatePayload(qtyClick).components[0].toJSON().components[0];
+    expect(isValidDropV2Payload(privatePayload(qtyClick))).toBe(true);
+    const select = dropV2SelectMenus(privatePayload(qtyClick))[0];
     expect(select.options.map((o) => o.value)).toEqual(["1", "0"]);
 
     store.close();
@@ -747,7 +753,8 @@ describe("Locking wording, leftovers, and auto-close audit", () => {
     ]) {
       const click = makeInteraction({ customId, userId: "sam", isMod: false });
       await command.button(click);
-      expect(privatePayload(click).content).toBe("This drop is locked.");
+      expect(isValidDropV2Payload(privatePayload(click))).toBe(true);
+      expect(dropPostText(privatePayload(click))).toContain("This drop is locked.");
     }
     const pick = makeInteraction({
       customId: pickSelectCustomId(drop.id),
@@ -756,7 +763,8 @@ describe("Locking wording, leftovers, and auto-close audit", () => {
       extras: { values: ["1"] },
     });
     await command.selectMenu(pick);
-    expect(privatePayload(pick).content).toBe("This drop is locked.");
+    expect(isValidDropV2Payload(privatePayload(pick))).toBe(true);
+    expect(dropPostText(privatePayload(pick))).toContain("This drop is locked.");
 
     // Full drop omits "Bottles left over"
     const fullEmbed = buildDropEmbed(

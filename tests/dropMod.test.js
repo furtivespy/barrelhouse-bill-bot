@@ -23,6 +23,7 @@ import {
   rosterSections,
 } from "../src/util/dropMod.js";
 import { inButtonCustomId } from "../src/util/dropPost.js";
+import { dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
 
 function silentLogger() {
   return {
@@ -534,8 +535,11 @@ describe("/drop list, remove, pickup, export", () => {
     const result = await command.button(interaction);
 
     expect(defers[0]).toEqual({ flags: MessageFlags.Ephemeral });
-    expect(editReplies[0].content).toBe("Waitlisted (#1)");
-    expect(editReplies[0].content).not.toBe("You're not currently signed up for this drop.");
+    expect(isValidDropV2Payload(editReplies[0])).toBe(true);
+    expect(dropPostText(editReplies[0])).toContain("Waitlisted (#1)");
+    expect(dropPostText(editReplies[0])).not.toContain(
+      "You're not currently signed up for this drop."
+    );
     expect(result.created).toBe(true);
     expect(store.getSignup("drop-1", "user-1")).toMatchObject({
       status: "waitlist",
@@ -763,7 +767,8 @@ describe("/drop list, remove, pickup, export", () => {
     };
     await command.button(interaction);
 
-    expect(editReplies[0].content).toBe("You're in (#1)");
+    expect(isValidDropV2Payload(editReplies[0])).toBe(true);
+    expect(dropPostText(editReplies[0])).toContain("You're in (#1)");
     expect(store.getSignup(drop.id, "user-9").status).toBe("allocated");
     store.close();
   });

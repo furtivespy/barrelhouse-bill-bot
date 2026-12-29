@@ -48,6 +48,7 @@ import {
   dropPostFooter,
   dropPostMediaUrls,
   dropPostText,
+  hasEphemeralFlag,
   isValidDropV2Payload,
 } from "./helpers/dropV2.js";
 
@@ -906,10 +907,10 @@ describe("/drop create", () => {
       user: { id: "user-1" },
       reply: async (payload) => replies.push(payload),
     });
-    expect(replies[0]).toEqual({
-      content: "You're in (#1)",
-      flags: MessageFlags.Ephemeral,
-    });
+    expect(isValidDropV2Payload(replies[0])).toBe(true);
+    expect(hasEphemeralFlag(replies[0])).toBe(true);
+    expect(dropPostText(replies[0])).toContain("## Eagle Rare");
+    expect(dropPostText(replies[0])).toContain("You're in (#1)");
     expect(inButtonCustomId(drop.id).startsWith("drop:")).toBe(true);
     store.close();
   });

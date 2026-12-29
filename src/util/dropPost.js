@@ -581,6 +581,120 @@ function buildDropEmbed(drop, counts = {}, { signups } = {}) {
   return embed;
 }
 
+function resolveBottleTitle(drop) {
+  const trimmed = typeof drop?.bottleName === "string" ? drop.bottleName.trim() : "";
+  return truncateText(trimmed || "Bottle Drop", 256);
+}
+
+function buildMemberReplyMessage({
+  title = "Bottle Drop",
+  body = "",
+  components = [],
+  footer = null,
+  accentColor = DROP_EMBED_COLOR,
+} = {}) {
+  const trimmedTitle = typeof title === "string" ? title.trim() : "";
+  const headerText = `## ${truncateText(trimmedTitle || "Bottle Drop", 256)}`;
+  const trimmedFooter = typeof footer === "string" ? footer.trim() : "";
+  const footerText = trimmedFooter ? `-# ${truncateText(trimmedFooter, 256)}` : null;
+
+  const container = new ContainerBuilder().setAccentColor(accentColor);
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText));
+
+  const trimmedBody = typeof body === "string" ? body.trim() : "";
+  if (trimmedBody) {
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    );
+    const reservedChars = headerText.length + (footerText ? footerText.length : 0);
+    const bodyBudget = Math.max(0, MAX_V2_TEXT_CHARS - reservedChars);
+    const bodyText = truncateText(trimmedBody, bodyBudget);
+    if (bodyText) {
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(bodyText));
+    }
+  }
+
+  if (Array.isArray(components) && components.length > 0) {
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    );
+    container.addActionRowComponents(...components);
+  }
+
+  if (footerText) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(footerText));
+  }
+
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
+function joinReplyStatusLabel({ signup, drop } = {}) {
+  if (!signup || signup.status === "removed") {
+    return "Not signed up";
+  }
+  const maxPerPerson = drop?.maxPerPerson ?? null;
+  const requested = signup.requestedQty ?? 1;
+  const held = signup.heldQty ?? (signup.status === "allocated" ? 1 : 0);
+  if (maxPerPerson == null || (maxPerPerson === 1 && requested === 1)) {
+    if (signup.status === "allocated") return "Allocated";
+    if (signup.status === "waitlist") return "Waitlisted";
+    return "Not signed up";
+  }
+  if (held >= 1 && held === requested) return "Allocated";
+  if (held >= 1 && held < requested) return "Partially filled";
+  return "Waitlisted";
+}
+
+function buildJoinReplyMessage({ signup, position, drop } = {}) {
+  const statusLabel = joinReplyStatusLabel({ signup, drop });
+  const detail = formatJoinReply({ signup, position, drop });
+  return buildMemberReplyMessage({
+    title: resolveBottleTitle(drop),
+    body: `**Status:** ${statusLabel}\n${detail}`,
+  });
+}
+
+function buildQuantityPickerMessage(drop, { signup = null, position = null } = {}) {
+  const hasExisting = Boolean(signup && signup.status !== "removed");
+  const max = drop?.maxPerPerson ?? 1;
+  const body = hasExisting
+    ? formatMemberStatusPrompt(drop, signup, position)
+    : `How many bottles do you want? (Max ${max} per person)`;
+  const selectRows = buildQuantitySelectComponents(
+    drop.id,
+    max,
+    hasExisting
+      ? { currentQty: signup.requestedQty, allowDropOut: true }
+      : {}
+  );
+  return buildMemberReplyMessage({
+    title: resolveBottleTitle(drop),
+    body,
+    components: selectRows,
+  });
+}
+
+function buildDropOutConfirmMessage(drop) {
+  return buildMemberReplyMessage({
+    title: resolveBottleTitle(drop),
+    body: "Drop out of this drop?",
+    components: buildDropOutConfirmComponents(drop.id),
+  });
+}
+
+function buildMemberNoticeMessage({ drop = null, title = null, message = "" } = {}) {
+  const resolvedTitle =
+    typeof title === "string" && title.trim() ? title.trim() : resolveBottleTitle(drop);
+  return buildMemberReplyMessage({
+    title: resolvedTitle,
+    body: message,
+  });
+}
+
 function buildDropContainer(drop, counts = {}, { signups } = {}) {
   const { maxPerPerson, signupCounts, leftOver, imageName } = resolveDropRenderState(
     drop,
@@ -591,7 +705,7 @@ function buildDropContainer(drop, counts = {}, { signups } = {}) {
 
   const trimmedBottleName =
     typeof drop.bottleName === "string" ? drop.bottleName.trim() : "";
-  const title = truncateText(trimmedBottleName || "Bottle Drop", 256);
+  const title = resolveBottleTitle(drop);
   const headerText = `## ${title}`;
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText));
 
@@ -851,6 +965,11 @@ export {
   buildDropComponents,
   buildQuantitySelectComponents,
   buildDropOutConfirmComponents,
+  buildMemberReplyMessage,
+  buildJoinReplyMessage,
+  buildQuantityPickerMessage,
+  buildDropOutConfirmMessage,
+  buildMemberNoticeMessage,
   buildDropEmbed,
   buildDropContainer,
   buildDropMessage,

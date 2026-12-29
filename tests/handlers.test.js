@@ -10,7 +10,7 @@ import {
   registerSlashCommands,
 } from "../src/handlers/slashcommands.js";
 import { inButtonCustomId } from "../src/util/dropPost.js";
-import { dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
+import { dropPostText, hasEphemeralFlag, isValidDropV2Payload } from "./helpers/dropV2.js";
 import path from "path";
 
 function silentLogger() {
@@ -229,8 +229,10 @@ describe("event handler", () => {
       },
     });
 
-    expect(replies[0].content).toBe("You're in (#1)");
-    expect(replies[0].flags).toBe(MessageFlags.Ephemeral);
+    expect(isValidDropV2Payload(replies[0])).toBe(true);
+    expect(hasEphemeralFlag(replies[0])).toBe(true);
+    expect(dropPostText(replies[0])).toContain("## Weller Antique");
+    expect(dropPostText(replies[0])).toContain("You're in (#1)");
     expect(isValidDropV2Payload(edits[0])).toBe(true);
     expect(dropPostText(edits[0])).toContain("**Sign-ups:** 1/2 in, 0 waitlisted");
     expect(client.drops.getSignup(drop.id, "user-1").status).toBe("allocated");

@@ -1,4 +1,4 @@
-import { ComponentType } from "discord.js";
+import { ComponentType, MessageFlags } from "discord.js";
 import {
   MAX_V2_COMPONENTS,
   MAX_V2_TEXT_CHARS,
@@ -26,6 +26,33 @@ function dropPostButtons(payload) {
     }
   });
   return buttons;
+}
+
+function dropV2SelectMenus(payload) {
+  const menus = [];
+  walkV2Components(payload?.components, (comp) => {
+    if (comp.type === ComponentType.StringSelect) {
+      menus.push(comp);
+    }
+  });
+  return menus;
+}
+
+function hasEphemeralFlag(payload) {
+  const flags = payload?.flags;
+  if (typeof flags?.has === "function") {
+    return Boolean(flags.has(MessageFlags.Ephemeral));
+  }
+  if (Array.isArray(flags)) {
+    return flags.includes(MessageFlags.Ephemeral);
+  }
+  if (typeof flags === "bigint") {
+    return (flags & BigInt(MessageFlags.Ephemeral)) !== 0n;
+  }
+  if (typeof flags === "number" && Number.isInteger(flags)) {
+    return (BigInt(flags) & BigInt(MessageFlags.Ephemeral)) !== 0n;
+  }
+  return false;
 }
 
 function dropPostMediaUrls(payload) {
@@ -69,5 +96,7 @@ export {
   dropPostFooter,
   dropPostMediaUrls,
   dropPostText,
+  dropV2SelectMenus,
+  hasEphemeralFlag,
   isValidDropV2Payload,
 };

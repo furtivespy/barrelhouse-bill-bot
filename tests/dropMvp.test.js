@@ -19,7 +19,12 @@ import {
 } from "../src/util/dropMod.js";
 import { inButtonCustomId } from "../src/util/dropPost.js";
 import { wizPublishCustomId } from "../src/util/dropWizard.js";
-import { dropPostButtons, dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
+import {
+  dropPostButtons,
+  dropPostText,
+  dropV2SelectMenus,
+  isValidDropV2Payload,
+} from "./helpers/dropV2.js";
 import { buildLevelCache, permlevel } from "../src/util/permissions.js";
 import { DEFAULT_SETTINGS, getSettings, writeSettings } from "../src/util/settings.js";
 import { memoryStore } from "./helpers/memoryStore.js";
@@ -640,11 +645,12 @@ describe("MVP mod role and drop channel integration", () => {
         presses.push(btn);
       }
 
-      expect(presses.map((b) => lastPrivateReply(b).content)).toEqual([
-        "You're in (#1)",
-        "You're in (#2)",
-        "Waitlisted (#1)",
-        "Waitlisted (#2)",
+      expect(presses.every((b) => isValidDropV2Payload(lastPrivateReply(b)))).toBe(true);
+      expect(presses.map((b) => dropPostText(lastPrivateReply(b)))).toEqual([
+        expect.stringContaining("You're in (#1)"),
+        expect.stringContaining("You're in (#2)"),
+        expect.stringContaining("Waitlisted (#1)"),
+        expect.stringContaining("Waitlisted (#2)"),
       ]);
       // All replies are ephemeral (deferred with Ephemeral flag) and zero DMs sent
       expect(presses.every((b) => b.defers[0]?.flags === MessageFlags.Ephemeral)).toBe(true);
@@ -653,15 +659,19 @@ describe("MVP mod role and drop channel integration", () => {
       // 3. Pressing In again while already signed up shows the Change quantity picker without adding a row
       const dupAllocated = harness.makeButtonInteraction({ customId, userId: "user-1" });
       await routeInteraction(harness.client, dupAllocated);
-      expect(lastPrivateReply(dupAllocated).content).toContain("You're currently in for 1 bottle (#1).");
-      expect(lastPrivateReply(dupAllocated).components).toHaveLength(1);
+      expect(isValidDropV2Payload(lastPrivateReply(dupAllocated))).toBe(true);
+      expect(dropPostText(lastPrivateReply(dupAllocated))).toContain(
+        "You're currently in for 1 bottle (#1)."
+      );
+      expect(dropV2SelectMenus(lastPrivateReply(dupAllocated))).toHaveLength(1);
 
       const dupWaitlisted = harness.makeButtonInteraction({ customId, userId: "user-3" });
       await routeInteraction(harness.client, dupWaitlisted);
-      expect(lastPrivateReply(dupWaitlisted).content).toContain(
+      expect(isValidDropV2Payload(lastPrivateReply(dupWaitlisted))).toBe(true);
+      expect(dropPostText(lastPrivateReply(dupWaitlisted))).toContain(
         "You're currently waitlisted for 1 bottle (holding 0, #1)."
       );
-      expect(lastPrivateReply(dupWaitlisted).components).toHaveLength(1);
+      expect(dropV2SelectMenus(lastPrivateReply(dupWaitlisted))).toHaveLength(1);
       expect(harness.drops.listSignups(drop.id)).toHaveLength(4);
 
       // 4. Mod removes user-1 from #mod-chat -> user-3 moves up from waitlist in first-come order

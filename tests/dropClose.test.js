@@ -381,7 +381,9 @@ describe("/drop close and /drop cancel", () => {
     };
     await command.button(interaction);
 
-    expect(interaction.editReplies[0]).toEqual({ content: "This drop is locked." });
+    expect(isValidDropV2Payload(interaction.editReplies[0])).toBe(true);
+    expect(dropPostText(interaction.editReplies[0])).toContain("## EH Taylor Small Batch");
+    expect(dropPostText(interaction.editReplies[0])).toContain("This drop is locked.");
     expect(store.getSignup("drop-1", "user-9")).toBeUndefined();
     store.close();
   });
@@ -407,7 +409,9 @@ describe("/drop close and /drop cancel", () => {
     };
     await command.button(interaction);
 
-    expect(interaction.editReplies[0]).toEqual({ content: "This drop was canceled." });
+    expect(isValidDropV2Payload(interaction.editReplies[0])).toBe(true);
+    expect(dropPostText(interaction.editReplies[0])).toContain("## EH Taylor Small Batch");
+    expect(dropPostText(interaction.editReplies[0])).toContain("This drop was canceled.");
     expect(store.listSignups("drop-1").every((row) => row.userId !== "user-9")).toBe(true);
     store.close();
   });
