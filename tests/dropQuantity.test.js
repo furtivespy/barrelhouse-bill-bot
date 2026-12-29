@@ -29,7 +29,13 @@ import {
   pickSelectCustomId,
   qtyButtonCustomId,
 } from "../src/util/dropPost.js";
-import { dropPostButtons, dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
+import {
+  dropPostButtons,
+  dropPostText,
+  dropPostSelectMenus,
+  isEphemeralPayload,
+  isValidDropV2Payload,
+} from "./helpers/dropV2.js";
 
 function silentLogger() {
   return {
@@ -452,22 +458,26 @@ describe("member button and selectMenu flows", () => {
     // Not signed up pressing Change quantity or Drop out gets polite prompt
     const qtyUnjoined = makeInteraction({ customId: qtyButtonCustomId(drop.id), userId: "u1" });
     await command.button(qtyUnjoined);
-    expect(privatePayload(qtyUnjoined).content).toBe(
+    expect(isValidDropV2Payload(privatePayload(qtyUnjoined))).toBe(true);
+    expect(dropPostText(privatePayload(qtyUnjoined))).toContain("## Blanton's Single Barrel");
+    expect(dropPostText(privatePayload(qtyUnjoined))).toContain(
       "You're not signed up for this drop. Press **In** to join."
     );
 
     const outUnjoined = makeInteraction({ customId: outButtonCustomId(drop.id), userId: "u1" });
     await command.button(outUnjoined);
-    expect(privatePayload(outUnjoined).content).toBe(
+    expect(isValidDropV2Payload(privatePayload(outUnjoined))).toBe(true);
+    expect(dropPostText(privatePayload(outUnjoined))).toContain(
       "You're not signed up for this drop. Press **In** to join."
     );
 
-    // u1 presses In -> gets select menu 1..3
+    // u1 presses In -> gets select menu 1..3 inside a V2 container
     const inPress = makeInteraction({ customId: inButtonCustomId(drop.id), userId: "u1" });
     await command.button(inPress);
     const picker = privatePayload(inPress);
-    expect(picker.components).toHaveLength(1);
-    const selectJson = picker.components[0].toJSON().components[0];
+    expect(isValidDropV2Payload(picker)).toBe(true);
+    expect(dropPostText(picker)).toContain("## Blanton's Single Barrel");
+    const selectJson = dropPostSelectMenus(picker)[0];
     expect(selectJson.custom_id).toBe(pickSelectCustomId(drop.id));
     expect(selectJson.options.map((o) => o.value)).toEqual(["1", "2", "3"]);
 
@@ -479,7 +489,10 @@ describe("member button and selectMenu flows", () => {
       messageId: "ephemeral-msg-1",
     });
     await command.selectMenu(pick3);
-    expect(privatePayload(pick3).content).toBe("You're in for 3 bottles (#1).");
+    expect(isValidDropV2Payload(privatePayload(pick3))).toBe(true);
+    expect(dropPostText(privatePayload(pick3))).toContain("## Blanton's Single Barrel");
+    expect(dropPostText(privatePayload(pick3))).toContain("**Status:** Allocated");
+    expect(dropPostText(privatePayload(pick3))).toContain("You're in for 3 bottles (#1).");
     expect(pick3.edits).toHaveLength(0);
     expect(pick3.channelEdits).toHaveLength(1);
     expect(pick3.channelEdits[0].messageId).toBe("msg-drop");
@@ -492,14 +505,20 @@ describe("member button and selectMenu flows", () => {
       messageId: "ephemeral-msg-2",
     });
     await command.selectMenu(u2Pick);
-    expect(privatePayload(u2Pick).content).toBe("You're in for 1 of 3. 2 more are waitlisted.");
+    expect(isValidDropV2Payload(privatePayload(u2Pick))).toBe(true);
+    expect(dropPostText(privatePayload(u2Pick))).toContain("**Status:** Partially filled");
+    expect(dropPostText(privatePayload(u2Pick))).toContain(
+      "You're in for 1 of 3. 2 more are waitlisted."
+    );
 
     // u1 presses Change quantity -> sees status and select with 3 pre-selected + 0 Drop out
     const qtyPress = makeInteraction({ customId: qtyButtonCustomId(drop.id), userId: "u1" });
     await command.button(qtyPress);
     const qtyPayload = privatePayload(qtyPress);
-    expect(qtyPayload.content).toContain("3 bottles");
-    const qtyOptions = qtyPayload.components[0].toJSON().components[0].options;
+    expect(isValidDropV2Payload(qtyPayload)).toBe(true);
+    expect(dropPostText(qtyPayload)).toContain("## Blanton's Single Barrel");
+    expect(dropPostText(qtyPayload)).toContain("3 bottles");
+    const qtyOptions = dropPostSelectMenus(qtyPayload)[0].options;
     expect(qtyOptions.find((o) => o.value === "3").default).toBe(true);
     expect(qtyOptions.map((o) => o.value)).toEqual(["1", "2", "3", "0"]);
 
@@ -511,8 +530,10 @@ describe("member button and selectMenu flows", () => {
       messageId: "ephemeral-msg-3",
     });
     await command.selectMenu(pick0);
-    expect(privatePayload(pick0).content).toBe("Drop out of this drop?");
-    expect(privatePayload(pick0).components[0].toJSON().components.map((b) => b.label)).toEqual([
+    expect(isValidDropV2Payload(privatePayload(pick0))).toBe(true);
+    expect(dropPostText(privatePayload(pick0))).toContain("## Blanton's Single Barrel");
+    expect(dropPostText(privatePayload(pick0))).toContain("Drop out of this drop?");
+    expect(dropPostButtons(privatePayload(pick0)).map((b) => b.label)).toEqual([
       "Confirm",
       "Keep me in",
     ]);
@@ -524,7 +545,10 @@ describe("member button and selectMenu flows", () => {
       messageId: "ephemeral-msg-4",
     });
     await command.button(cancelOut);
-    expect(privatePayload(cancelOut).content).toBe("Kept your spot in this drop.");
+    expect(isValidDropV2Payload(privatePayload(cancelOut))).toBe(true);
+    expect(isEphemeralPayload(privatePayload(cancelOut))).toBe(true);
+    expect(dropPostText(privatePayload(cancelOut))).toContain("## Blanton's Single Barrel");
+    expect(dropPostText(privatePayload(cancelOut))).toContain("Kept your spot in this drop.");
     expect(store.getSignup(drop.id, "u1").status).toBe("allocated");
 
     // Confirm drops out u1 and redistributes bottles to u2 (now 3 of 3)
@@ -534,7 +558,9 @@ describe("member button and selectMenu flows", () => {
       messageId: "ephemeral-msg-5",
     });
     await command.button(confirmOut);
-    expect(privatePayload(confirmOut).content).toBe(
+    expect(isValidDropV2Payload(privatePayload(confirmOut))).toBe(true);
+    expect(dropPostText(privatePayload(confirmOut))).toContain("## Blanton's Single Barrel");
+    expect(dropPostText(privatePayload(confirmOut))).toContain(
       "You've dropped out. Your bottles went back to the drop."
     );
     expect(store.getSignup(drop.id, "u1").status).toBe("removed");
@@ -549,13 +575,15 @@ describe("member button and selectMenu flows", () => {
       messageId: "ephemeral-msg-6",
     });
     await command.selectMenu(stalePick);
-    expect(privatePayload(stalePick).content).toContain("at most 2 bottles");
+    expect(isValidDropV2Payload(privatePayload(stalePick))).toBe(true);
+    expect(dropPostText(privatePayload(stalePick))).toContain("at most 2 bottles");
 
     // Closed drop refuses Change quantity, Drop out, and selectMenu with "This drop is locked."
     store.setDropStatus(drop.id, "closed");
     const lockedQty = makeInteraction({ customId: qtyButtonCustomId(drop.id), userId: "u2" });
     await command.button(lockedQty);
-    expect(privatePayload(lockedQty).content).toBe("This drop is locked.");
+    expect(isValidDropV2Payload(privatePayload(lockedQty))).toBe(true);
+    expect(dropPostText(privatePayload(lockedQty))).toContain("This drop is locked.");
 
     const lockedSelect = makeInteraction({
       customId: pickSelectCustomId(drop.id),
@@ -564,7 +592,8 @@ describe("member button and selectMenu flows", () => {
       messageId: "ephemeral-msg-7",
     });
     await command.selectMenu(lockedSelect);
-    expect(privatePayload(lockedSelect).content).toBe("This drop is locked.");
+    expect(isValidDropV2Payload(privatePayload(lockedSelect))).toBe(true);
+    expect(dropPostText(privatePayload(lockedSelect))).toContain("This drop is locked.");
 
     const lockedConfirm = makeInteraction({
       customId: outConfirmCustomId(drop.id),
@@ -572,7 +601,8 @@ describe("member button and selectMenu flows", () => {
       messageId: "ephemeral-msg-8",
     });
     await command.button(lockedConfirm);
-    expect(privatePayload(lockedConfirm).content).toBe("This drop is locked.");
+    expect(isValidDropV2Payload(privatePayload(lockedConfirm))).toBe(true);
+    expect(dropPostText(privatePayload(lockedConfirm))).toContain("This drop is locked.");
 
     store.close();
   });
@@ -586,7 +616,10 @@ describe("member button and selectMenu flows", () => {
 
     const press = makeInteraction({ customId: inButtonCustomId(drop.id), userId: "u1" });
     await command.button(press);
-    expect(privatePayload(press).content).toBe("You're in (#1)");
+    expect(isValidDropV2Payload(privatePayload(press))).toBe(true);
+    expect(dropPostText(privatePayload(press))).toContain("## Blanton's Single Barrel");
+    expect(dropPostText(privatePayload(press))).toContain("**Status:** Allocated");
+    expect(dropPostText(privatePayload(press))).toContain("You're in (#1)");
     expect(store.getSignup(drop.id, "u1")).toMatchObject({ requestedQty: 1, heldQty: 1 });
     store.close();
   });

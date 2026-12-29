@@ -10,12 +10,22 @@ import DropStore, {
   DropValidationError,
 } from "../src/db/drops.js";
 import {
+  buildDropOutConfirmMessage,
+  buildJoinReplyMessage,
+  buildMemberNoticeMessage,
+  buildQuantityPickerMessage,
   formatDropClosedReply,
   formatJoinReply,
   formatSignupCounts,
   inButtonCustomId,
 } from "../src/util/dropPost.js";
-import { dropPostButtons, dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
+import {
+  dropPostButtons,
+  dropPostText,
+  dropPostSelectMenus,
+  isEphemeralPayload,
+  isValidDropV2Payload,
+} from "./helpers/dropV2.js";
 
 function silentLogger() {
   return {
@@ -191,6 +201,62 @@ describe("join reply copy", () => {
     );
     expect(formatDropClosedReply("closed")).toBe("This drop is locked.");
     expect(formatDropClosedReply("canceled")).toBe("This drop was canceled.");
+  });
+
+  test("builds V2 private containers for join, quantity picker, drop-out confirm, and notices", () => {
+    const drop = { id: "d1", bottleName: "EH Taylor Small Batch", maxPerPerson: 3 };
+
+    const allocated = buildJoinReplyMessage({
+      drop,
+      signup: { status: "allocated", requestedQty: 3, heldQty: 3 },
+      position: 1,
+    });
+    expect(isValidDropV2Payload(allocated)).toBe(true);
+    expect(dropPostText(allocated)).toContain("## EH Taylor Small Batch");
+    expect(dropPostText(allocated)).toContain("**Status:** Allocated");
+    expect(dropPostText(allocated)).toContain("You're in for 3 bottles (#1).");
+
+    const partial = buildJoinReplyMessage({
+      drop,
+      signup: { status: "allocated", requestedQty: 3, heldQty: 1 },
+      position: 2,
+    });
+    expect(isValidDropV2Payload(partial)).toBe(true);
+    expect(dropPostText(partial)).toContain("**Status:** Partially filled");
+    expect(dropPostText(partial)).toContain("You're in for 1 of 3. 2 more are waitlisted.");
+
+    const waitlisted = buildJoinReplyMessage({
+      drop,
+      signup: { status: "waitlist", requestedQty: 2, heldQty: 0 },
+      position: 3,
+    });
+    expect(isValidDropV2Payload(waitlisted)).toBe(true);
+    expect(dropPostText(waitlisted)).toContain("**Status:** Waitlisted");
+    expect(dropPostText(waitlisted)).toContain("Waitlisted for 2 bottles (#3).");
+
+    const picker = buildQuantityPickerMessage(
+      { id: "d2", bottleName: "Weller 12", maxPerPerson: 25 },
+      { signup: { status: "allocated", requestedQty: 4, heldQty: 4 }, position: 1 }
+    );
+    expect(isValidDropV2Payload(picker)).toBe(true);
+    expect(dropPostText(picker)).toContain("## Weller 12");
+    expect(dropPostText(picker)).toContain("You're currently in for 4 bottles (#1).");
+    const menus = dropPostSelectMenus(picker);
+    expect(menus).toHaveLength(1);
+    expect(menus[0].options).toHaveLength(25);
+    expect(menus[0].options.find((o) => o.value === "4").default).toBe(true);
+
+    const confirm = buildDropOutConfirmMessage(drop);
+    expect(isValidDropV2Payload(confirm)).toBe(true);
+    expect(dropPostText(confirm)).toContain("## EH Taylor Small Batch");
+    expect(dropPostText(confirm)).toContain("Drop out of this drop?");
+    expect(dropPostButtons(confirm).map((b) => b.label)).toEqual(["Confirm", "Keep me in"]);
+
+    const notice = buildMemberNoticeMessage({
+      drop: { bottleName: "A".repeat(4500) },
+      message: "B".repeat(4500),
+    });
+    expect(isValidDropV2Payload(notice)).toBe(true);
   });
 });
 
@@ -460,8 +526,12 @@ describe("In button handler", () => {
     const second = await pressIn(command, drop.id, "user-2");
 
     expect(first.interaction.defers[0]).toEqual({ flags: MessageFlags.Ephemeral });
-    expect(privatePayload(first.interaction)).toEqual({ content: "You're in (#1)" });
-    expect(privatePayload(second.interaction)).toEqual({ content: "You're in (#2)" });
+    expect(isValidDropV2Payload(privatePayload(first.interaction))).toBe(true);
+    expect(dropPostText(privatePayload(first.interaction))).toContain("## EH Taylor Small Batch");
+    expect(dropPostText(privatePayload(first.interaction))).toContain("**Status:** Allocated");
+    expect(dropPostText(privatePayload(first.interaction))).toContain("You're in (#1)");
+    expect(isValidDropV2Payload(privatePayload(second.interaction))).toBe(true);
+    expect(dropPostText(privatePayload(second.interaction))).toContain("You're in (#2)");
     expect(store.getSignup(drop.id, "user-1").status).toBe("allocated");
     store.close();
   });
@@ -475,7 +545,9 @@ describe("In button handler", () => {
     const waitlisted = await pressIn(command, drop.id, "user-2");
 
     expect(waitlisted.interaction.defers[0]).toEqual({ flags: MessageFlags.Ephemeral });
-    expect(privatePayload(waitlisted.interaction)).toEqual({ content: "Waitlisted (#1)" });
+    expect(isValidDropV2Payload(privatePayload(waitlisted.interaction))).toBe(true);
+    expect(dropPostText(privatePayload(waitlisted.interaction))).toContain("**Status:** Waitlisted");
+    expect(dropPostText(privatePayload(waitlisted.interaction))).toContain("Waitlisted (#1)");
     expect(store.getSignup(drop.id, "user-2").status).toBe("waitlist");
     store.close();
   });
@@ -488,10 +560,16 @@ describe("In button handler", () => {
     const replies = [];
     for (const userId of ["a", "b", "c"]) {
       const { interaction } = await pressIn(command, drop.id, userId);
-      replies.push(privatePayload(interaction).content);
+      const payload = privatePayload(interaction);
+      expect(isValidDropV2Payload(payload)).toBe(true);
+      replies.push(dropPostText(payload));
     }
 
-    expect(replies).toEqual(["You're in (#1)", "You're in (#2)", "You're in (#3)"]);
+    expect(replies).toEqual([
+      expect.stringContaining("You're in (#1)"),
+      expect.stringContaining("You're in (#2)"),
+      expect.stringContaining("You're in (#3)"),
+    ]);
     expect(store.listSignups(drop.id).every((row) => row.status === "allocated")).toBe(true);
     store.close();
   });
@@ -506,8 +584,10 @@ describe("In button handler", () => {
     const allocatedAgain = await pressIn(command, drop.id, "user-1");
     const waitlistedAgain = await pressIn(command, drop.id, "user-2");
 
-    expect(privatePayload(allocatedAgain.interaction).content).toBe("You're in (#1)");
-    expect(privatePayload(waitlistedAgain.interaction).content).toBe("Waitlisted (#1)");
+    expect(isValidDropV2Payload(privatePayload(allocatedAgain.interaction))).toBe(true);
+    expect(dropPostText(privatePayload(allocatedAgain.interaction))).toContain("You're in (#1)");
+    expect(isValidDropV2Payload(privatePayload(waitlistedAgain.interaction))).toBe(true);
+    expect(dropPostText(privatePayload(waitlistedAgain.interaction))).toContain("Waitlisted (#1)");
     expect(allocatedAgain.result.created).toBe(false);
     expect(store.listSignups(drop.id)).toHaveLength(2);
     store.close();
@@ -527,10 +607,14 @@ describe("In button handler", () => {
     const canceledPress = await pressIn(command, canceled.id, "user-1");
 
     expect(closedPress.interaction.defers[0]).toEqual({ flags: MessageFlags.Ephemeral });
-    expect(privatePayload(closedPress.interaction)).toEqual({ content: "This drop is locked." });
-    expect(privatePayload(canceledPress.interaction)).toEqual({
-      content: "This drop was canceled.",
-    });
+    expect(isValidDropV2Payload(privatePayload(closedPress.interaction))).toBe(true);
+    expect(dropPostText(privatePayload(closedPress.interaction))).toContain("## Closed");
+    expect(dropPostText(privatePayload(closedPress.interaction))).toContain("This drop is locked.");
+    expect(isValidDropV2Payload(privatePayload(canceledPress.interaction))).toBe(true);
+    expect(dropPostText(privatePayload(canceledPress.interaction))).toContain("## Canceled");
+    expect(dropPostText(privatePayload(canceledPress.interaction))).toContain(
+      "This drop was canceled."
+    );
     expect(closedPress.interaction.edits).toEqual([]);
     expect(store.listSignups(closed.id)).toEqual([]);
     expect(store.listSignups(canceled.id)).toEqual([]);
@@ -637,7 +721,8 @@ describe("In button handler", () => {
 
     expect(order).toEqual(["defer", "join-after-ack"]);
     expect(interaction.defers[0]).toEqual({ flags: MessageFlags.Ephemeral });
-    expect(privatePayload(interaction)).toEqual({ content: "You're in (#1)" });
+    expect(isValidDropV2Payload(privatePayload(interaction))).toBe(true);
+    expect(dropPostText(privatePayload(interaction))).toContain("You're in (#1)");
     store.close();
   });
 
@@ -653,10 +738,9 @@ describe("In button handler", () => {
       },
     });
 
-    expect(interaction.followUps[0]).toEqual({
-      content: "You're in (#1)",
-      flags: MessageFlags.Ephemeral,
-    });
+    expect(isValidDropV2Payload(interaction.followUps[0])).toBe(true);
+    expect(isEphemeralPayload(interaction.followUps[0])).toBe(true);
+    expect(dropPostText(interaction.followUps[0])).toContain("You're in (#1)");
     expect(interaction.editReplies).toEqual([]);
     store.close();
   });
@@ -704,13 +788,14 @@ describe("In button handler", () => {
       reply: async (payload) => replies.push(payload),
     });
 
-    expect(replies.map((row) => row.content)).toEqual([
-      "Unknown drop action.",
-      "Could not determine who pressed In.",
-      "That drop could not be found.",
-      "Drop storage is not available.",
+    expect(replies.every((row) => isValidDropV2Payload(row))).toBe(true);
+    expect(replies.every((row) => isEphemeralPayload(row))).toBe(true);
+    expect(replies.map((row) => dropPostText(row))).toEqual([
+      expect.stringContaining("Unknown drop action."),
+      expect.stringContaining("Could not determine who pressed In."),
+      expect.stringContaining("That drop could not be found."),
+      expect.stringContaining("Drop storage is not available."),
     ]);
-    expect(replies.every((row) => row.flags === MessageFlags.Ephemeral)).toBe(true);
     store.close();
   });
 
@@ -727,7 +812,8 @@ describe("In button handler", () => {
       },
     });
 
-    expect(privatePayload(interaction).content).toBe("You're in (#1)");
+    expect(isValidDropV2Payload(privatePayload(interaction))).toBe(true);
+    expect(dropPostText(privatePayload(interaction))).toContain("You're in (#1)");
     expect(store.getSignup(drop.id, "user-1").status).toBe("allocated");
     expect(String(logger.errors[0]?.message || logger.errors[0])).toMatch(/Missing Permissions/);
     store.close();
