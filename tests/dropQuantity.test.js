@@ -32,8 +32,8 @@ import {
 import {
   dropPostButtons,
   dropPostText,
-  dropV2SelectMenus,
-  hasEphemeralFlag,
+  dropPostSelectMenus,
+  isEphemeralPayload,
   isValidDropV2Payload,
 } from "./helpers/dropV2.js";
 
@@ -477,7 +477,7 @@ describe("member button and selectMenu flows", () => {
     const picker = privatePayload(inPress);
     expect(isValidDropV2Payload(picker)).toBe(true);
     expect(dropPostText(picker)).toContain("## Blanton's Single Barrel");
-    const selectJson = dropV2SelectMenus(picker)[0];
+    const selectJson = dropPostSelectMenus(picker)[0];
     expect(selectJson.custom_id).toBe(pickSelectCustomId(drop.id));
     expect(selectJson.options.map((o) => o.value)).toEqual(["1", "2", "3"]);
 
@@ -518,7 +518,7 @@ describe("member button and selectMenu flows", () => {
     expect(isValidDropV2Payload(qtyPayload)).toBe(true);
     expect(dropPostText(qtyPayload)).toContain("## Blanton's Single Barrel");
     expect(dropPostText(qtyPayload)).toContain("3 bottles");
-    const qtyOptions = dropV2SelectMenus(qtyPayload)[0].options;
+    const qtyOptions = dropPostSelectMenus(qtyPayload)[0].options;
     expect(qtyOptions.find((o) => o.value === "3").default).toBe(true);
     expect(qtyOptions.map((o) => o.value)).toEqual(["1", "2", "3", "0"]);
 
@@ -546,7 +546,7 @@ describe("member button and selectMenu flows", () => {
     });
     await command.button(cancelOut);
     expect(isValidDropV2Payload(privatePayload(cancelOut))).toBe(true);
-    expect(hasEphemeralFlag(privatePayload(cancelOut))).toBe(true);
+    expect(isEphemeralPayload(privatePayload(cancelOut))).toBe(true);
     expect(dropPostText(privatePayload(cancelOut))).toContain("## Blanton's Single Barrel");
     expect(dropPostText(privatePayload(cancelOut))).toContain("Kept your spot in this drop.");
     expect(store.getSignup(drop.id, "u1").status).toBe("allocated");

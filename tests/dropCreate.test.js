@@ -48,7 +48,7 @@ import {
   dropPostFooter,
   dropPostMediaUrls,
   dropPostText,
-  hasEphemeralFlag,
+  isEphemeralPayload,
   isValidDropV2Payload,
 } from "./helpers/dropV2.js";
 
@@ -691,7 +691,15 @@ describe("/drop create", () => {
       const button = dropPostButtons(sent[0])[0];
       expect(button.label).toBe("In");
       expect(button.custom_id).toBe(inButtonCustomId(drop.id));
-      expect(privates[0].content).toContain("https://discord.com/channels/guild-1/channel-9/msg-42");
+      expect(isValidDropV2Payload(privates[0])).toBe(true);
+      expect(dropPostText(privates[0])).toContain("Drop posted in <#channel-9>.");
+      expect(dropPostButtons(privates[0])).toEqual([
+        expect.objectContaining({
+          label: "View drop post",
+          style: ButtonStyle.Link,
+          url: "https://discord.com/channels/guild-1/channel-9/msg-42",
+        }),
+      ]);
     } finally {
       store.close();
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -763,9 +771,15 @@ describe("/drop create", () => {
       expect(sent).toHaveLength(1);
       expect(isValidDropV2Payload(sent[0])).toBe(true);
       expect(dropPostText(sent[0])).toContain("## Weller Antique");
-      expect(privates[0].content).toBe(
-        "Drop posted in <#channel-9>. https://discord.com/channels/guild-1/channel-9/msg-send-7"
-      );
+      expect(isValidDropV2Payload(privates[0])).toBe(true);
+      expect(dropPostText(privates[0])).toContain("Drop posted in <#channel-9>.");
+      expect(dropPostButtons(privates[0])).toEqual([
+        expect.objectContaining({
+          label: "View drop post",
+          style: ButtonStyle.Link,
+          url: "https://discord.com/channels/guild-1/channel-9/msg-send-7",
+        }),
+      ]);
     } finally {
       store.close();
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -908,7 +922,7 @@ describe("/drop create", () => {
       reply: async (payload) => replies.push(payload),
     });
     expect(isValidDropV2Payload(replies[0])).toBe(true);
-    expect(hasEphemeralFlag(replies[0])).toBe(true);
+    expect(isEphemeralPayload(replies[0])).toBe(true);
     expect(dropPostText(replies[0])).toContain("## Eagle Rare");
     expect(dropPostText(replies[0])).toContain("You're in (#1)");
     expect(inButtonCustomId(drop.id).startsWith("drop:")).toBe(true);

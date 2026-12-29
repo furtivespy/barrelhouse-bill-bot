@@ -22,7 +22,7 @@ import { wizPublishCustomId } from "../src/util/dropWizard.js";
 import {
   dropPostButtons,
   dropPostText,
-  dropV2SelectMenus,
+  dropPostSelectMenus,
   isValidDropV2Payload,
 } from "./helpers/dropV2.js";
 import { buildLevelCache, permlevel } from "../src/util/permissions.js";
@@ -509,7 +509,8 @@ describe("MVP mod role and drop channel integration", () => {
         perms: [],
       });
       await routeInteraction(harness.client, modPublish);
-      expect(lastPrivateReply(modPublish).content).toContain("Drop posted in <#ch-mod>.");
+      expect(isValidDropV2Payload(lastPrivateReply(modPublish))).toBe(true);
+      expect(dropPostText(lastPrivateReply(modPublish))).toContain("Drop posted in <#ch-mod>.");
       expect(harness.drops.listDrops({ guildId: "guild-1" })).toHaveLength(1);
     } finally {
       harness.close();
@@ -549,7 +550,8 @@ describe("MVP mod role and drop channel integration", () => {
 
       expect(numericChannel.sent).toHaveLength(1);
       expect(harness.channels.get("ch-mod").sent).toHaveLength(0);
-      expect(lastPrivateReply(publish1).content).toContain("Drop posted in <#999000111>.");
+      expect(isValidDropV2Payload(lastPrivateReply(publish1))).toBe(true);
+      expect(dropPostText(lastPrivateReply(publish1))).toContain("Drop posted in <#999000111>.");
       const [drop] = harness.drops.listDrops({ guildId: "guild-1" });
       expect(drop.channelId).toBe("999000111");
 
@@ -605,7 +607,10 @@ describe("MVP mod role and drop channel integration", () => {
       });
       await routeInteraction(harness.client, currentChannelPublish);
       expect(harness.channels.get("ch-mod").sent).toHaveLength(1);
-      expect(lastPrivateReply(currentChannelPublish).content).toContain("Drop posted in <#ch-mod>.");
+      expect(isValidDropV2Payload(lastPrivateReply(currentChannelPublish))).toBe(true);
+      expect(dropPostText(lastPrivateReply(currentChannelPublish))).toContain(
+        "Drop posted in <#ch-mod>."
+      );
     } finally {
       harness.close();
     }
@@ -631,7 +636,8 @@ describe("MVP mod role and drop channel integration", () => {
         roleIds: ["role-drop-mod"],
       });
       await routeInteraction(harness.client, publish);
-      expect(lastPrivateReply(publish).content).toContain("Drop posted in <#ch-drops>.");
+      expect(isValidDropV2Payload(lastPrivateReply(publish))).toBe(true);
+      expect(dropPostText(lastPrivateReply(publish))).toContain("Drop posted in <#ch-drops>.");
       expect(publish.dmCalls).toEqual([]);
 
       const [drop] = harness.drops.listDrops({ guildId: "guild-1" });
@@ -663,7 +669,7 @@ describe("MVP mod role and drop channel integration", () => {
       expect(dropPostText(lastPrivateReply(dupAllocated))).toContain(
         "You're currently in for 1 bottle (#1)."
       );
-      expect(dropV2SelectMenus(lastPrivateReply(dupAllocated))).toHaveLength(1);
+      expect(dropPostSelectMenus(lastPrivateReply(dupAllocated))).toHaveLength(1);
 
       const dupWaitlisted = harness.makeButtonInteraction({ customId, userId: "user-3" });
       await routeInteraction(harness.client, dupWaitlisted);
@@ -671,7 +677,7 @@ describe("MVP mod role and drop channel integration", () => {
       expect(dropPostText(lastPrivateReply(dupWaitlisted))).toContain(
         "You're currently waitlisted for 1 bottle (holding 0, #1)."
       );
-      expect(dropV2SelectMenus(lastPrivateReply(dupWaitlisted))).toHaveLength(1);
+      expect(dropPostSelectMenus(lastPrivateReply(dupWaitlisted))).toHaveLength(1);
       expect(harness.drops.listSignups(drop.id)).toHaveLength(4);
 
       // 4. Mod removes user-1 from #mod-chat -> user-3 moves up from waitlist in first-come order

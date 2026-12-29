@@ -31,7 +31,7 @@ import {
 import {
   dropPostFooter,
   dropPostText,
-  dropV2SelectMenus,
+  dropPostSelectMenus,
   isValidDropV2Payload,
 } from "./helpers/dropV2.js";
 
@@ -542,7 +542,7 @@ describe("/drop max command", () => {
     });
     await command.button(qtyClick);
     expect(isValidDropV2Payload(privatePayload(qtyClick))).toBe(true);
-    const select = dropV2SelectMenus(privatePayload(qtyClick))[0];
+    const select = dropPostSelectMenus(privatePayload(qtyClick))[0];
     expect(select.options.map((o) => o.value)).toEqual(["1", "0"]);
 
     store.close();

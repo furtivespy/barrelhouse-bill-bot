@@ -78,6 +78,8 @@ import {
   buildEditDropPayload,
   buildResumePromptPayload,
   buildStepModal,
+  buildWizardCanceledPayload,
+  buildWizardPublishConfirmationPayload,
   buildWizardStepPayload,
   extractPictureModalSource,
   extractValidPartialModalFields,
@@ -117,7 +119,7 @@ function mergeEphemeralFlags(flags) {
   if (typeof flags === "bigint") {
     return flags | BigInt(MessageFlags.Ephemeral);
   }
-  if (typeof flags === "number") {
+  if (typeof flags === "number" && Number.isInteger(flags)) {
     return flags | MessageFlags.Ephemeral;
   }
   return MessageFlags.Ephemeral;
@@ -173,9 +175,9 @@ function dropPostLink(guildId, channelId, messageId) {
   return `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
 }
 
-async function tryReplyPrivately(interaction, content, logger) {
+async function tryReplyPrivately(interaction, content, logger, extras = {}) {
   try {
-    await replyPrivately(interaction, content);
+    await replyPrivately(interaction, content, extras);
   } catch (error) {
     logger?.error(error, "drop create");
   }
@@ -1517,11 +1519,7 @@ class Drop extends SlashCommand {
       if (deleted?.imagePath) {
         deleteStoredImage(store.dataDir, deleted.imagePath);
       }
-      await this.respondWizardView(interaction, {
-        content: "Drop setup canceled.",
-        embeds: [],
-        components: [],
-      });
+      await this.respondWizardView(interaction, buildWizardCanceledPayload());
       return deleted;
     }
   }
@@ -1690,24 +1688,35 @@ class Drop extends SlashCommand {
     }
     const current = store.getDrop(drop.id) || drop;
     const link = dropPostLink(interaction.guildId, targetChannelId, posted.id);
-    const linkSuffix = link ? ` ${link}` : "";
 
     if (!isDropOpen(current)) {
       let postedOk = scheduled?.postUpdated === true;
       if (!postedOk) {
         postedOk = await this.ensureCreatedDropSettled(posted, current);
       }
-      const ack = postedOk
-        ? `Drop posted in <#${targetChannelId}> and locked (the close time was already past).${linkSuffix}`
-        : `The drop locked because the close time was already past, but the public post could not be updated. Try /drop close.${linkSuffix}`;
-      await tryReplyPrivately(interaction, ack, this.client?.logger);
+      await tryReplyPrivately(
+        interaction,
+        null,
+        this.client?.logger,
+        buildWizardPublishConfirmationPayload({
+          channelId: targetChannelId,
+          link,
+          locked: true,
+          postUpdated: postedOk,
+        })
+      );
       return current;
     }
 
     await tryReplyPrivately(
       interaction,
-      `Drop posted in <#${targetChannelId}>.${linkSuffix}`,
-      this.client?.logger
+      null,
+      this.client?.logger,
+      buildWizardPublishConfirmationPayload({
+        channelId: targetChannelId,
+        link,
+        locked: false,
+      })
     );
     return current;
   }

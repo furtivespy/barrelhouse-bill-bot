@@ -22,8 +22,8 @@ import {
 import {
   dropPostButtons,
   dropPostText,
-  dropV2SelectMenus,
-  hasEphemeralFlag,
+  dropPostSelectMenus,
+  isEphemeralPayload,
   isValidDropV2Payload,
 } from "./helpers/dropV2.js";
 
@@ -241,7 +241,7 @@ describe("join reply copy", () => {
     expect(isValidDropV2Payload(picker)).toBe(true);
     expect(dropPostText(picker)).toContain("## Weller 12");
     expect(dropPostText(picker)).toContain("You're currently in for 4 bottles (#1).");
-    const menus = dropV2SelectMenus(picker);
+    const menus = dropPostSelectMenus(picker);
     expect(menus).toHaveLength(1);
     expect(menus[0].options).toHaveLength(25);
     expect(menus[0].options.find((o) => o.value === "4").default).toBe(true);
@@ -739,7 +739,7 @@ describe("In button handler", () => {
     });
 
     expect(isValidDropV2Payload(interaction.followUps[0])).toBe(true);
-    expect(hasEphemeralFlag(interaction.followUps[0])).toBe(true);
+    expect(isEphemeralPayload(interaction.followUps[0])).toBe(true);
     expect(dropPostText(interaction.followUps[0])).toContain("You're in (#1)");
     expect(interaction.editReplies).toEqual([]);
     store.close();
@@ -789,7 +789,7 @@ describe("In button handler", () => {
     });
 
     expect(replies.every((row) => isValidDropV2Payload(row))).toBe(true);
-    expect(replies.every((row) => hasEphemeralFlag(row))).toBe(true);
+    expect(replies.every((row) => isEphemeralPayload(row))).toBe(true);
     expect(replies.map((row) => dropPostText(row))).toEqual([
       expect.stringContaining("Unknown drop action."),
       expect.stringContaining("Could not determine who pressed In."),
