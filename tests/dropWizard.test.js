@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MessageFlags } from "discord.js";
+import { ButtonStyle, ComponentType, MessageFlags } from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
 import DropStore, {
   DRAFT_TTL_MS,
@@ -11,6 +11,13 @@ import DropStore, {
   DropLimitBelowHeldError,
   SCHEMA_VERSION,
 } from "../src/db/drops.js";
+import {
+  MAX_V2_COMPONENTS,
+  MAX_V2_TEXT_CHARS,
+  countV2Components,
+  countV2TextDisplayChars,
+  toPlainComponent,
+} from "../src/util/discordV2.js";
 import {
   DropImageError,
   MAX_IMAGE_BYTES,
@@ -21,9 +28,22 @@ import {
   resolveStoredImagePath,
   saveImageBuffer,
 } from "../src/util/dropImages.js";
-import { buildDropEmbed } from "../src/util/dropPost.js";
-import { dropPostMediaUrls, isValidDropV2Payload } from "./helpers/dropV2.js";
+import { buildDropContainer, buildDropEmbed } from "../src/util/dropPost.js";
 import {
+  dropPostButtons,
+  dropPostContainer,
+  dropPostFooter,
+  dropPostMediaUrls,
+  dropPostSelectMenus,
+  dropPostText,
+  isEphemeralPayload,
+  isValidDropV2Payload,
+  isValidV2Message,
+} from "./helpers/dropV2.js";
+import {
+  buildResumePromptPayload,
+  buildWizardCanceledPayload,
+  buildWizardPublishConfirmationPayload,
   buildWizardStepPayload,
   editModalCustomId,
   editOpenStepCustomId,
@@ -438,11 +458,16 @@ describe("drop setup wizard end-to-end", () => {
       await command.button(otherMod);
       expect(lastReply(otherMod).content).toContain("Only the mod who started this draft");
 
-      // 3. Running /drop create again while draft exists offers Resume draft / Start over
+      // 3. Running /drop create again while draft exists offers Resume draft / Start over in a private V2 container
       const secondCreate = makeInteraction({ subcommand: "create", options: {} });
       await command.execute(secondCreate);
-      const resumeButtons = lastReply(secondCreate).components[0].toJSON().components;
-      expect(resumeButtons.map((b) => b.label)).toEqual(["Resume draft", "Start over"]);
+      const resumeReply = lastReply(secondCreate);
+      expect(isValidDropV2Payload(resumeReply)).toBe(true);
+      expect(isEphemeralPayload(resumeReply)).toBe(true);
+      expect(dropPostButtons(resumeReply).map((b) => b.label)).toEqual([
+        "Resume draft",
+        "Start over",
+      ]);
 
       // 4. Submit Basics modal
       const basicsModal = makeInteraction({
@@ -493,37 +518,58 @@ describe("drop setup wizard end-to-end", () => {
       expect(previewDraft.step).toBe("preview");
 
       const previewReply = lastReply(countsModal);
-      expect(previewReply.content).toContain("close time is already in the past");
+      expect(isValidV2Message(previewReply)).toBe(true);
       expect(previewReply.files).toHaveLength(1);
-      const previewEmbed = previewReply.embeds[0].toJSON();
-      expect(previewEmbed.title).toBe("Blanton's Gold");
-      expect(previewEmbed.image.url).toBe(`attachment://${previewDraft.fields.imageName}`);
-      expect(previewEmbed.fields).toEqual(
-        expect.arrayContaining([
-          { name: "Pickup location", value: "Liquor Barn New Circle", inline: true },
-          { name: "Limit", value: "10", inline: true },
-          { name: "Max per person", value: "2", inline: true },
-        ])
-      );
-      // Row 1: disabled member preview buttons; Row 2: Publish (enabled), Back, Cancel; Row 3: Edit select
-      expect(previewReply.components).toHaveLength(3);
-      const publishBtn = previewReply.components[1].toJSON().components[0];
-      expect(publishBtn.label).toBe("Publish");
-      expect(publishBtn.disabled).toBe(false);
+      // Component 0: banner text with past-close-time warning
+      const bannerComp = toPlainComponent(previewReply.components[0]);
+      expect(bannerComp.type).toBe(ComponentType.TextDisplay);
+      expect(bannerComp.content).toContain("close time is already in the past");
+      // Component 1: public V2 drop post container with disabled member buttons
+      const previewContainer = toPlainComponent(previewReply.components[1]);
+      expect(previewContainer.type).toBe(ComponentType.Container);
+      expect(dropPostMediaUrls(previewReply)).toEqual([
+        `attachment://${previewDraft.fields.imageName}`,
+      ]);
+      const previewText = dropPostText(previewReply);
+      expect(previewText).toContain("## Blanton's Gold");
+      expect(previewText).toContain("**Pickup:** Liquor Barn New Circle");
+      expect(previewText).toContain("**Bottles:** 10");
+      expect(previewText).toContain("**Max/person:** 2");
+      // Member buttons inside preview container are disabled
+      const previewMemberButtons = dropPostButtons({ components: [previewContainer] });
+      expect(previewMemberButtons.map((b) => b.label)).toEqual([
+        "In",
+        "Change quantity",
+        "Drop out",
+      ]);
+      expect(previewMemberButtons.every((b) => b.disabled)).toBe(true);
+      // Component 2: Publish (enabled), Back, Cancel; Component 3: Edit a step... select
+      expect(previewReply.components).toHaveLength(4);
+      const wizardActionRow = toPlainComponent(previewReply.components[2]);
+      expect(wizardActionRow.components.map((b) => b.label)).toEqual([
+        "Publish",
+        "Back",
+        "Cancel",
+      ]);
+      expect(wizardActionRow.components[0].disabled).toBe(false);
+      expect(dropPostSelectMenus(previewReply)).toHaveLength(1);
 
       // 8. Back navigates back to counts view (not Preview!), and Preview button returns to Preview
       const backBtn = makeInteraction({ customId: wizBackCustomId(draft.id) });
       await command.button(backBtn);
       expect(store.getDraft(draft.id).step).toBe("counts");
       const backView = lastReply(backBtn);
-      const backLabels = backView.components[0].toJSON().components.map((b) => b.label);
+      expect(isValidDropV2Payload(backView)).toBe(true);
+      const backLabels = dropPostButtons(backView).map((b) => b.label);
       expect(backLabels).toEqual(["Continue: Counts", "Back", "Preview", "Cancel"]);
       expect(backLabels).not.toContain("Publish");
 
       const toPreviewBtn = makeInteraction({ customId: wizPreviewCustomId(draft.id) });
       await command.button(toPreviewBtn);
       expect(store.getDraft(draft.id).step).toBe("preview");
-      expect(lastReply(toPreviewBtn).components[1].toJSON().components[0].label).toBe("Publish");
+      expect(toPlainComponent(lastReply(toPreviewBtn).components[2]).components[0].label).toBe(
+        "Publish"
+      );
 
       const editSelect = makeInteraction({
         customId: wizEditSelectCustomId(draft.id),
@@ -541,7 +587,7 @@ describe("drop setup wizard end-to-end", () => {
       await command.modal(fixPickup);
       expect(store.getDraft(draft.id).step).toBe("preview");
 
-      // 9. Publish posts to channel with image attached, saves drop, deletes draft, returns link
+      // 9. Publish posts to channel with image attached, saves drop, deletes draft, returns V2 confirmation with link button
       const publishBtnInt = makeInteraction({ customId: wizPublishCustomId(draft.id), sent });
       const drop = await command.button(publishBtnInt);
       expect(drop.status).toBe("open");
@@ -550,9 +596,16 @@ describe("drop setup wizard end-to-end", () => {
       expect(store.getDraft(draft.id)).toBeUndefined();
       expect(sent).toHaveLength(1);
       expect(sent[0].payload.files).toHaveLength(1);
-      expect(lastReply(publishBtnInt).content).toContain(
-        `https://discord.com/channels/guild-1/ch-1/${sent[0].id}`
-      );
+      const publishConfirm = lastReply(publishBtnInt);
+      expect(isValidDropV2Payload(publishConfirm)).toBe(true);
+      expect(dropPostText(publishConfirm)).toContain("Drop posted in <#ch-1>.");
+      expect(dropPostButtons(publishConfirm)).toEqual([
+        expect.objectContaining({
+          label: "View drop post",
+          style: ButtonStyle.Link,
+          url: `https://discord.com/channels/guild-1/ch-1/${sent[0].id}`,
+        }),
+      ]);
     } finally {
       store.close();
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -581,13 +634,20 @@ describe("drop setup wizard end-to-end", () => {
         { ...draft, step: "preview" },
         { dataDir }
       );
-      expect(incompletePreview.components[1].toJSON().components[0].disabled).toBe(true);
+      expect(isValidV2Message(incompletePreview)).toBe(true);
+      expect(toPlainComponent(incompletePreview.components[2]).components[0].disabled).toBe(true);
 
       const cancelInt = makeInteraction({ customId: wizCancelCustomId(draft.id) });
       await command.button(cancelInt);
       expect(store.getDraft(draft.id)).toBeUndefined();
       expect(fs.existsSync(absPath)).toBe(false);
-      expect(lastReply(cancelInt).content).toBe("Drop setup canceled.");
+      const cancelReply = lastReply(cancelInt);
+      expect(isValidDropV2Payload(cancelReply)).toBe(true);
+      expect(cancelReply.attachments).toEqual([]);
+      expect(dropPostButtons(cancelReply)).toEqual([]);
+      expect(dropPostSelectMenus(cancelReply)).toEqual([]);
+      expect(dropPostMediaUrls(cancelReply)).toEqual([]);
+      expect(dropPostText(cancelReply)).toContain("Drop setup canceled.");
 
       // 24h expiration
       const oldTime = new Date(Date.now() - DRAFT_TTL_MS - 1000);
@@ -647,7 +707,8 @@ describe("drop setup wizard end-to-end", () => {
       expect(afterBad.step).toBe("basics");
       expect(afterBad.fields.bottleName).toBe("Weller Full Proof");
       expect(afterBad.fields.price).toBe("$59.99");
-      expect(lastReply(badBasics).content).toContain("Description is required");
+      expect(isValidDropV2Payload(lastReply(badBasics))).toBe(true);
+      expect(dropPostText(lastReply(badBasics))).toContain("Description is required");
 
       // 2. While step === 'publishing', updateDraft, deleteDraft, Back, and Cancel are refused
       const savedImg = saveImageBuffer(dataDir, "draft-lock", TINY_PNG, "png");
@@ -953,4 +1014,202 @@ describe("wizard and edit concurrency (multi-connection BEGIN IMMEDIATE)", () =>
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   }, 25_000);
+});
+
+describe("wizard Components V2 views", () => {
+  test("resume prompt renders a V2 container with Resume draft and Start over inside", () => {
+    const payload = buildResumePromptPayload({
+      id: "draft-resume-1",
+      step: "pickup",
+      fields: { bottleName: "Weller Antique 107" },
+    });
+
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    const text = dropPostText(payload);
+    expect(text).toContain("Weller Antique 107");
+    expect(text).toContain("Pickup details");
+    const buttons = dropPostButtons(payload);
+    expect(buttons.map((b) => b.label)).toEqual(["Resume draft", "Start over"]);
+    expect(buttons.map((b) => b.custom_id)).toEqual([
+      wizResumeCustomId("draft-resume-1"),
+      wizRestartCustomId("draft-resume-1"),
+    ]);
+  });
+
+  test("progress view highlights current step, renders completed steps, picture gallery, top alerts, footer, and respects limits", () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-wiz-v2-progress-"));
+    try {
+      const saved = saveImageBuffer(dataDir, "draft-prog", TINY_PNG, "png");
+      const draft = {
+        id: "draft-prog",
+        step: "pickup",
+        imagePath: saved.imagePath,
+        fields: {
+          bottleName: "Stagg Jr",
+          description: "Dark cherry and charred oak.",
+          price: "$64.99",
+          closeTime: "2020-01-01T12:00:00.000Z",
+          imageName: saved.imageName,
+        },
+      };
+
+      const payload = buildWizardStepPayload(draft, {
+        dataDir,
+        error: "Pickup location is required.",
+        now: Date.parse("2026-10-24T12:00:00.000Z"),
+      });
+
+      expect(isValidDropV2Payload(payload)).toBe(true);
+      expect(payload.files).toHaveLength(1);
+      expect(dropPostMediaUrls(payload)).toEqual([`attachment://${saved.imageName}`]);
+
+      // Error and past-close-time warning appear in the first component at the top of the container
+      const container = dropPostContainer(payload);
+      const firstChild = toPlainComponent(container.components[0]);
+      expect(firstChild.type).toBe(ComponentType.TextDisplay);
+      expect(firstChild.content).toContain("Pickup location is required.");
+      expect(firstChild.content).toContain("close time is already in the past");
+
+      const text = dropPostText(payload);
+      expect(text).toContain("✅ **1. Basics**");
+      expect(text).toContain("✅ **2. Picture**");
+      expect(text).toContain("▶ **3. Pickup details** *(current)*");
+      expect(text).toContain("⬜ **4. Counts**");
+      expect(dropPostFooter(payload)).toContain("Still needed: pickup location");
+
+      // Missing on-disk image omits MediaGallery instead of emitting broken attachment://
+      const missingImgPayload = buildWizardStepPayload(
+        {
+          ...draft,
+          imagePath: "drop-images/missing.png",
+          fields: { ...draft.fields, imageName: "missing.png" },
+        },
+        { dataDir }
+      );
+      expect(isValidDropV2Payload(missingImgPayload)).toBe(true);
+      expect(missingImgPayload.files).toBeUndefined();
+      expect(dropPostMediaUrls(missingImgPayload)).toEqual([]);
+
+      // Oversized description is truncated to stay within 4,000 text chars and 40 components
+      const hugePayload = buildWizardStepPayload(
+        {
+          ...draft,
+          fields: { ...draft.fields, description: "a".repeat(5000) },
+        },
+        { dataDir, error: "Validation error" }
+      );
+      expect(isValidDropV2Payload(hugePayload)).toBe(true);
+      expect(countV2Components(hugePayload.components)).toBeLessThanOrEqual(MAX_V2_COMPONENTS);
+      expect(countV2TextDisplayChars(hugePayload.components)).toBeLessThanOrEqual(
+        MAX_V2_TEXT_CHARS
+      );
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  test("preview container matches the public V2 drop post renderer with disabled member buttons and respects limits", () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-wiz-v2-preview-"));
+    try {
+      const saved = saveImageBuffer(dataDir, "draft-prev", TINY_PNG, "png");
+      const draft = {
+        id: "draft-prev",
+        step: "preview",
+        imagePath: saved.imagePath,
+        fields: {
+          bottleName: "EH Taylor Barrel Proof",
+          description: "Uncut, unfiltered bourbon.",
+          price: "$79.99",
+          location: "Liquor Barn",
+          bottleLimit: 8,
+          maxPerPerson: 2,
+          closeTime: "2026-12-01T18:00:00.000Z",
+          imageName: saved.imageName,
+        },
+      };
+
+      const previewPayload = buildWizardStepPayload(draft, {
+        dataDir,
+        now: Date.parse("2026-10-24T12:00:00.000Z"),
+      });
+      expect(isValidV2Message(previewPayload)).toBe(true);
+
+      const expectedPublicContainer = buildDropContainer(
+        {
+          id: draft.id,
+          bottleName: draft.fields.bottleName,
+          description: draft.fields.description,
+          price: draft.fields.price,
+          location: draft.fields.location,
+          bottleLimit: draft.fields.bottleLimit,
+          maxPerPerson: draft.fields.maxPerPerson,
+          closeTime: draft.fields.closeTime,
+          imagePath: draft.imagePath,
+          imageName: saved.imageName,
+          status: "open",
+        },
+        {
+          allocated: 0,
+          waitlisted: 0,
+          allocatedBottles: 0,
+          bottleLimit: 8,
+          maxPerPerson: 2,
+        },
+        { disableActions: true }
+      ).toJSON();
+
+      // Preview's drop container matches public V2 renderer identically
+      expect(toPlainComponent(previewPayload.components[1])).toEqual(expectedPublicContainer);
+
+      // Oversized description still stays within 4,000 text chars across banner + preview
+      const hugePreview = buildWizardStepPayload(
+        {
+          ...draft,
+          fields: { ...draft.fields, description: "b".repeat(5000) },
+        },
+        { dataDir, error: "Error banner" }
+      );
+      expect(isValidV2Message(hugePreview)).toBe(true);
+      expect(countV2Components(hugePreview.components)).toBeLessThanOrEqual(MAX_V2_COMPONENTS);
+      expect(countV2TextDisplayChars(hugePreview.components)).toBeLessThanOrEqual(
+        MAX_V2_TEXT_CHARS
+      );
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  test("canceled and publish confirmation payloads are valid V2 containers with expected controls", () => {
+    const canceled = buildWizardCanceledPayload();
+    expect(isValidDropV2Payload(canceled)).toBe(true);
+    expect(canceled.attachments).toEqual([]);
+    expect(dropPostButtons(canceled)).toEqual([]);
+    expect(dropPostSelectMenus(canceled)).toEqual([]);
+    expect(dropPostText(canceled)).toContain("Drop setup canceled.");
+
+    const openConfirm = buildWizardPublishConfirmationPayload({
+      channelId: "ch-42",
+      link: "https://discord.com/channels/g1/ch-42/m9",
+      locked: false,
+    });
+    expect(isValidDropV2Payload(openConfirm)).toBe(true);
+    expect(dropPostText(openConfirm)).toContain("Drop posted in <#ch-42>.");
+    expect(dropPostButtons(openConfirm)).toEqual([
+      expect.objectContaining({
+        label: "View drop post",
+        style: ButtonStyle.Link,
+        url: "https://discord.com/channels/g1/ch-42/m9",
+      }),
+    ]);
+
+    const noLinkConfirm = buildWizardPublishConfirmationPayload({
+      channelId: "ch-42",
+      link: null,
+      locked: true,
+      postUpdated: false,
+    });
+    expect(isValidDropV2Payload(noLinkConfirm)).toBe(true);
+    expect(dropPostText(noLinkConfirm)).toContain("could not be updated");
+    expect(dropPostButtons(noLinkConfirm)).toEqual([]);
+  });
 });

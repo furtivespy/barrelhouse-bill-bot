@@ -3,11 +3,17 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  EmbedBuilder,
+  ContainerBuilder,
   FileUploadBuilder,
   LabelBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  MessageFlags,
   ModalBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
   StringSelectMenuBuilder,
+  TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
 } from "discord.js";
@@ -17,6 +23,7 @@ import {
   optionalText,
   requiredText,
 } from "../db/drops.js";
+import { MAX_V2_TEXT_CHARS, isHttpUrl, truncateText } from "./discordV2.js";
 import {
   DISCORD_UPLOAD_FILE_TYPES,
   buildDropImageAttachment,
@@ -24,7 +31,7 @@ import {
 import {
   DROP_EMBED_COLOR,
   DropCreateValidationError,
-  buildDropComponents,
+  buildDropContainer,
   buildDropEmbed,
   discordTimestamp,
   parseCloseTime,
@@ -532,12 +539,28 @@ function draftToDropPreview(draft) {
   };
 }
 
+function isPastCloseTime(closeTime, now = Date.now()) {
+  const closeMs = closeTime ? Date.parse(closeTime) : Number.NaN;
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  return Number.isFinite(closeMs) && closeMs <= nowMs;
+}
+
 function buildResumePromptPayload(draft) {
-  const name = draft?.fields?.bottleName || "Untitled drop";
+  const rawName = typeof draft?.fields?.bottleName === "string" ? draft.fields.bottleName.trim() : "";
+  const name = truncateText(rawName || "Untitled drop", 100);
   const stepLabel = STEP_LABELS[draft?.step] || "In progress";
-  return {
-    content: `You already have an in-progress drop draft (**${name}** — ${stepLabel}). Do you want to resume it or start over?`,
-    components: [
+
+  const container = new ContainerBuilder()
+    .setAccentColor(DROP_EMBED_COLOR)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `## Resume Drop Draft?\nYou already have an in-progress drop draft (**${name}** — ${stepLabel}). Do you want to resume it or start over?`
+      )
+    )
+    .addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    )
+    .addActionRowComponents(
       new ActionRowBuilder().addComponents(
         new ButtonBuilder()
           .setCustomId(wizResumeCustomId(draft.id))
@@ -547,63 +570,27 @@ function buildResumePromptPayload(draft) {
           .setCustomId(wizRestartCustomId(draft.id))
           .setLabel("Start over")
           .setStyle(ButtonStyle.Danger)
-      ),
-    ],
+      )
+    );
+
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
   };
 }
 
-function formatDraftProgressEmbed(draft) {
-  const fields = draft?.fields || {};
-  const missing = missingDraftFields(draft);
-  const stepLabel = STEP_LABELS[draft.step] || "Setup";
+function stepStatusPrefix(step, currentStep, complete) {
+  if (step === currentStep) return "▶";
+  if (complete) return "✅";
+  return "⬜";
+}
 
-  const embed = new EmbedBuilder()
-    .setTitle(`Drop Setup Wizard — ${stepLabel}`)
-    .setColor(DROP_EMBED_COLOR)
-    .addFields(
-      {
-        name: "1. Basics",
-        value: [
-          `**Bottle:** ${fields.bottleName || "_Not set_"}`,
-          `**Description:** ${fields.description || "_Not set_"}`,
-          `**Price:** ${fields.price || "_Optional (none)_"}`,
-        ].join("\n"),
-        inline: false,
-      },
-      {
-        name: "2. Picture",
-        value: draft.imagePath ? "Uploaded and ready" : "_Required — not uploaded yet_",
-        inline: true,
-      },
-      {
-        name: "3. Pickup details",
-        value: [
-          `**Pickup location:** ${fields.location || "_Not set_"}`,
-          `**Close time:** ${fields.closeTime ? discordTimestamp(fields.closeTime) : "_Optional (none)_"}`,
-        ].join("\n"),
-        inline: true,
-      },
-      {
-        name: "4. Counts",
-        value: [
-          `**Total bottles:** ${fields.bottleLimit ?? "_Not set_"}`,
-          `**Max per person:** ${fields.maxPerPerson ?? "_Not set_"}`,
-        ].join("\n"),
-        inline: true,
-      }
-    )
-    .setFooter({
-      text: missing.length
-        ? `Still needed: ${missing.join(", ")}`
-        : "All required fields complete — ready to preview and publish.",
-    });
-
-  const imageName =
-    fields.imageName || (draft.imagePath ? path.basename(draft.imagePath) : null);
-  if (imageName) {
-    embed.setImage(`attachment://${imageName}`);
-  }
-  return embed;
+function formatStepHeading(number, step, currentStep, complete) {
+  const prefix = stepStatusPrefix(step, currentStep, complete);
+  const label = STEP_LABELS[step];
+  const suffix = step === currentStep ? " *(current)*" : "";
+  return `${prefix} **${number}. ${label}**${suffix}`;
 }
 
 function buildEditStepSelectRow(draftId) {
@@ -619,52 +606,128 @@ function buildEditStepSelectRow(draftId) {
   return new ActionRowBuilder().addComponents(select);
 }
 
+function buildWizardCanceledPayload() {
+  const container = new ContainerBuilder()
+    .setAccentColor(DROP_EMBED_COLOR)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent("## Drop Setup Canceled\nDrop setup canceled.")
+    );
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    attachments: [],
+    allowedMentions: { parse: [] },
+  };
+}
+
+function buildWizardPublishConfirmationPayload({
+  channelId,
+  link = null,
+  locked = false,
+  postUpdated = true,
+} = {}) {
+  let title;
+  let body;
+  if (!locked) {
+    title = "## Drop Posted";
+    body = `Drop posted in <#${channelId}>.`;
+  } else if (postUpdated) {
+    title = "## Drop Posted & Locked";
+    body = `Drop posted in <#${channelId}> and locked (the close time was already past).`;
+  } else {
+    title = "## Drop Locked";
+    body =
+      "The drop locked because the close time was already past, but the public post could not be updated. Try /drop close.";
+  }
+
+  const container = new ContainerBuilder()
+    .setAccentColor(DROP_EMBED_COLOR)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`${title}\n${body}`));
+
+  if (isHttpUrl(link)) {
+    container.addActionRowComponents(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setLabel("View drop post")
+          .setStyle(ButtonStyle.Link)
+          .setURL(link)
+      )
+    );
+  }
+
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
 function buildWizardStepPayload(
   draft,
   { dataDir = null, notice = null, error = null, now = Date.now() } = {}
 ) {
+  const fields = draft?.fields || {};
   const missing = missingDraftFields(draft);
   const publishable = missing.length === 0;
   const attachment =
     dataDir && draft.imagePath
       ? buildDropImageAttachment(dataDir, {
           imagePath: draft.imagePath,
-          imageName: draft.fields?.imageName || path.basename(draft.imagePath),
+          imageName: fields.imageName || path.basename(draft.imagePath),
         })
       : null;
 
-  const lines = [];
-  if (error) lines.push(`❌ ${error}`);
-  if (notice) lines.push(notice);
+  const hasValidImage = Boolean(attachment || (!dataDir && draft.imagePath));
+  const resolvedImageName = attachment
+    ? attachment.name
+    : hasValidImage
+      ? fields.imageName || path.basename(draft.imagePath)
+      : null;
+
+  const pastClose = isPastCloseTime(fields.closeTime, now);
+
+  const alertLines = [];
+  if (error) alertLines.push(`❌ ${truncateText(error, 500)}`);
+  if (pastClose) {
+    alertLines.push(
+      "⚠️ Warning: the close time is already in the past. Publishing will lock this drop right away."
+    );
+  }
+  if (notice) alertLines.push(truncateText(notice, 500));
 
   const isPreview = draft.step === "preview";
   if (isPreview) {
     const previewDrop = draftToDropPreview(draft);
-    const closeMs = previewDrop.closeTime ? Date.parse(previewDrop.closeTime) : Number.NaN;
-    const nowMs = now instanceof Date ? now.getTime() : Number(now);
-    if (Number.isFinite(closeMs) && closeMs <= nowMs) {
-      lines.push(
-        "⚠️ Warning: the close time is already in the past. Publishing will lock this drop right away."
+    const effectivePreviewDrop = hasValidImage
+      ? { ...previewDrop, imageName: resolvedImageName }
+      : { ...previewDrop, imagePath: null, imageName: null };
+
+    const bannerLines = [...alertLines];
+    if (!publishable) {
+      bannerLines.push(
+        `Complete the missing required fields before publishing: ${missing.join(", ")}.`
+      );
+    } else if (bannerLines.length === 0) {
+      bannerLines.push(
+        "Preview of your drop post (only you can see this). Click **Publish** when ready."
       );
     }
-    if (!publishable) {
-      lines.push(`Complete the missing required fields before publishing: ${missing.join(", ")}.`);
-    } else if (lines.length === 0) {
-      lines.push("Preview of your drop post (only you can see this). Click **Publish** when ready.");
-    }
+    const bannerText = bannerLines.join("\n");
 
-    const previewEmbed = buildDropEmbed(previewDrop, {
-      allocated: 0,
-      waitlisted: 0,
-      allocatedBottles: 0,
-      bottleLimit: previewDrop.bottleLimit,
-      maxPerPerson: previewDrop.maxPerPerson,
-    });
-
-    const memberPreviewRow = buildDropComponents(previewDrop.id, {
-      disabled: true,
-      maxPerPerson: previewDrop.maxPerPerson,
-    });
+    const previewContainer = buildDropContainer(
+      effectivePreviewDrop,
+      {
+        allocated: 0,
+        waitlisted: 0,
+        allocatedBottles: 0,
+        bottleLimit: effectivePreviewDrop.bottleLimit,
+        maxPerPerson: effectivePreviewDrop.maxPerPerson,
+      },
+      {
+        disableActions: true,
+        maxTextChars: Math.max(0, MAX_V2_TEXT_CHARS - bannerText.length),
+      }
+    );
 
     const actionRow = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
@@ -683,9 +746,14 @@ function buildWizardStepPayload(
     );
 
     const payload = {
-      content: lines.join("\n"),
-      embeds: [previewEmbed],
-      components: [...memberPreviewRow, actionRow, buildEditStepSelectRow(draft.id)],
+      flags: MessageFlags.IsComponentsV2,
+      components: [
+        new TextDisplayBuilder().setContent(bannerText),
+        previewContainer,
+        actionRow,
+        buildEditStepSelectRow(draft.id),
+      ],
+      allowedMentions: { parse: [] },
     };
     if (attachment) {
       payload.files = [attachment];
@@ -697,6 +765,95 @@ function buildWizardStepPayload(
   const currentStep = ["basics", "picture", "pickup", "counts"].includes(draft.step)
     ? draft.step
     : firstMissingStep(draft);
+
+  const basicsComplete = Boolean(fields.bottleName && fields.description);
+  const pictureComplete = Boolean(draft.imagePath);
+  const pickupComplete = Boolean(fields.location);
+  const countsComplete = fields.bottleLimit != null && fields.maxPerPerson != null;
+
+  const container = new ContainerBuilder().setAccentColor(DROP_EMBED_COLOR);
+
+  const alertText = alertLines.join("\n");
+  if (alertText) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(alertText));
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    );
+  }
+
+  const headerText = `## Drop Setup Wizard — ${STEP_LABELS[currentStep]}\nNext step: **${STEP_LABELS[currentStep]}**.`;
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText));
+
+  const trimmedBottle = typeof fields.bottleName === "string" ? fields.bottleName.trim() : "";
+  const trimmedPrice = typeof fields.price === "string" ? fields.price.trim() : "";
+  const trimmedLocation = typeof fields.location === "string" ? fields.location.trim() : "";
+  const trimmedDescription =
+    typeof fields.description === "string" ? fields.description.trim() : "";
+
+  const pictureText = `${formatStepHeading(2, "picture", currentStep, pictureComplete)}\n${
+    draft.imagePath ? "Uploaded and ready" : "_Required — not uploaded yet_"
+  }`;
+  const pickupText = `${formatStepHeading(3, "pickup", currentStep, pickupComplete)}\n**Pickup location:** ${
+    trimmedLocation ? truncateText(trimmedLocation, 100) : "_Not set_"
+  } · **Close time:** ${
+    fields.closeTime ? discordTimestamp(fields.closeTime) : "_Optional (none)_"
+  }`;
+  const countsText = `${formatStepHeading(4, "counts", currentStep, countsComplete)}\n**Total bottles:** ${
+    fields.bottleLimit ?? "_Not set_"
+  } · **Max per person:** ${fields.maxPerPerson ?? "_Not set_"}`;
+
+  const footerText = `-# ${
+    missing.length
+      ? `Still needed: ${missing.join(", ")}`
+      : "All required fields complete — ready to preview and publish."
+  }`;
+
+  const basicsPrefix = `${formatStepHeading(1, "basics", currentStep, basicsComplete)}\n**Bottle:** ${
+    trimmedBottle ? truncateText(trimmedBottle, 100) : "_Not set_"
+  } · **Price:** ${
+    trimmedPrice ? truncateText(trimmedPrice, 40) : "_Optional (none)_"
+  }\n**Description:** `;
+
+  const fixedChars =
+    alertText.length +
+    headerText.length +
+    basicsPrefix.length +
+    pictureText.length +
+    pickupText.length +
+    countsText.length +
+    footerText.length;
+  const descBudget = Math.max(0, MAX_V2_TEXT_CHARS - fixedChars);
+  const renderedDescription = trimmedDescription
+    ? truncateText(trimmedDescription, descBudget)
+    : "_Not set_";
+  const basicsText = `${basicsPrefix}${renderedDescription || "_Not set_"}`;
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+  );
+
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(basicsText),
+    new TextDisplayBuilder().setContent(pictureText)
+  );
+
+  if (resolvedImageName) {
+    const item = new MediaGalleryItemBuilder().setURL(`attachment://${resolvedImageName}`);
+    if (trimmedBottle) {
+      item.setDescription(truncateText(trimmedBottle, 1024));
+    }
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(item));
+  }
+
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(pickupText),
+    new TextDisplayBuilder().setContent(countsText)
+  );
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+  );
+
   const stepButtonLabel = `Continue: ${STEP_LABELS[currentStep]}`;
   const buttons = [
     new ButtonBuilder()
@@ -727,10 +884,17 @@ function buildWizardStepPayload(
       .setStyle(ButtonStyle.Danger)
   );
 
+  container.addActionRowComponents(
+    new ActionRowBuilder().addComponents(...buttons),
+    buildEditStepSelectRow(draft.id)
+  );
+
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(footerText));
+
   const payload = {
-    content: lines.length ? lines.join("\n") : `Next step: **${STEP_LABELS[currentStep]}**.`,
-    embeds: [formatDraftProgressEmbed(draft)],
-    components: [new ActionRowBuilder().addComponents(...buttons), buildEditStepSelectRow(draft.id)],
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
   };
   if (attachment) {
     payload.files = [attachment];
@@ -822,6 +986,8 @@ export {
   extractValidPartialModalFields,
   draftToDropPreview,
   buildResumePromptPayload,
+  buildWizardCanceledPayload,
+  buildWizardPublishConfirmationPayload,
   buildWizardStepPayload,
   buildEditDropPayload,
 };

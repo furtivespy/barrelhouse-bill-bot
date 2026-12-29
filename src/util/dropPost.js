@@ -581,7 +581,11 @@ function buildDropEmbed(drop, counts = {}, { signups } = {}) {
   return embed;
 }
 
-function buildDropContainer(drop, counts = {}, { signups } = {}) {
+function buildDropContainer(
+  drop,
+  counts = {},
+  { signups, disableActions = false, maxTextChars = MAX_V2_TEXT_CHARS } = {}
+) {
   const { maxPerPerson, signupCounts, leftOver, imageName } = resolveDropRenderState(
     drop,
     counts
@@ -658,7 +662,7 @@ function buildDropContainer(drop, counts = {}, { signups } = {}) {
       detailsText.length +
       (closedText ? closedText.length : 0) +
       footerText.length;
-    const descBudget = Math.max(0, MAX_V2_TEXT_CHARS - reservedChars);
+    const descBudget = Math.max(0, maxTextChars - reservedChars);
     const descriptionText = truncateText(trimmedDescription, descBudget);
     if (descriptionText) {
       container.addTextDisplayComponents(new TextDisplayBuilder().setContent(descriptionText));
@@ -677,7 +681,7 @@ function buildDropContainer(drop, counts = {}, { signups } = {}) {
   );
 
   const actionRows = buildDropComponents(drop.id, {
-    disabled: !isDropOpen(drop),
+    disabled: Boolean(disableActions) || !isDropOpen(drop),
     maxPerPerson,
   });
   container.addActionRowComponents(...actionRows);

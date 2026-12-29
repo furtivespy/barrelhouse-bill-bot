@@ -504,7 +504,8 @@ describe("MVP mod role and drop channel integration", () => {
         perms: [],
       });
       await routeInteraction(harness.client, modPublish);
-      expect(lastPrivateReply(modPublish).content).toContain("Drop posted in <#ch-mod>.");
+      expect(isValidDropV2Payload(lastPrivateReply(modPublish))).toBe(true);
+      expect(dropPostText(lastPrivateReply(modPublish))).toContain("Drop posted in <#ch-mod>.");
       expect(harness.drops.listDrops({ guildId: "guild-1" })).toHaveLength(1);
     } finally {
       harness.close();
@@ -544,7 +545,8 @@ describe("MVP mod role and drop channel integration", () => {
 
       expect(numericChannel.sent).toHaveLength(1);
       expect(harness.channels.get("ch-mod").sent).toHaveLength(0);
-      expect(lastPrivateReply(publish1).content).toContain("Drop posted in <#999000111>.");
+      expect(isValidDropV2Payload(lastPrivateReply(publish1))).toBe(true);
+      expect(dropPostText(lastPrivateReply(publish1))).toContain("Drop posted in <#999000111>.");
       const [drop] = harness.drops.listDrops({ guildId: "guild-1" });
       expect(drop.channelId).toBe("999000111");
 
@@ -600,7 +602,10 @@ describe("MVP mod role and drop channel integration", () => {
       });
       await routeInteraction(harness.client, currentChannelPublish);
       expect(harness.channels.get("ch-mod").sent).toHaveLength(1);
-      expect(lastPrivateReply(currentChannelPublish).content).toContain("Drop posted in <#ch-mod>.");
+      expect(isValidDropV2Payload(lastPrivateReply(currentChannelPublish))).toBe(true);
+      expect(dropPostText(lastPrivateReply(currentChannelPublish))).toContain(
+        "Drop posted in <#ch-mod>."
+      );
     } finally {
       harness.close();
     }
@@ -626,7 +631,8 @@ describe("MVP mod role and drop channel integration", () => {
         roleIds: ["role-drop-mod"],
       });
       await routeInteraction(harness.client, publish);
-      expect(lastPrivateReply(publish).content).toContain("Drop posted in <#ch-drops>.");
+      expect(isValidDropV2Payload(lastPrivateReply(publish))).toBe(true);
+      expect(dropPostText(lastPrivateReply(publish))).toContain("Drop posted in <#ch-drops>.");
       expect(publish.dmCalls).toEqual([]);
 
       const [drop] = harness.drops.listDrops({ guildId: "guild-1" });
