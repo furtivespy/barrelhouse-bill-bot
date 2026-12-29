@@ -128,7 +128,7 @@ The image expects:
 * `/ping` - replies with Pong and an **Again** button (proves component routing)
 * `/status` - uptime, package version, and server count
 * `/settings` - administrators view or set `modRole`, `adminRole`, `systemNotice`, and `dropChannel` per server
-* `/drop create` - members with the server's configured `modRole` open an ephemeral setup wizard (details, optional picture, preview, and publish) to post a bottle drop embed and an **In** button (to `dropChannel` if set, otherwise the current channel). Pressing **In** signs you up privately (allocated or waitlisted, with quantity selection when `max_per_person > 1`, no DMs) and updates the live count.
+* `/drop create` - members with the server's configured `modRole` open an ephemeral setup wizard (details, optional picture, preview, and publish) to post a Components V2 bottle drop card and an **In** button (to `dropChannel` if set, otherwise the current channel). Pressing **In** signs you up privately (allocated or waitlisted, with quantity selection when `max_per_person > 1`, no DMs) and updates the live count.
 * `/drop edit` / `/drop max` - mods edit an open drop's details or picture, or change its max bottles per person (with live redistribution and optional raise announcement).
 * `/drop close` / `/drop cancel` - mods close a drop (disables **In**, posts the final allocated list) or cancel it. Timed closes still fire after a restart.
 * `/drop list` / `/drop remove` / `/drop pickup` / `/drop export` - mods list sign-ups, remove people (waitlist moves up), mark pickups/no-shows, and download a CSV
