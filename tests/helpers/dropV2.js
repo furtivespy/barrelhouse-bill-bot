@@ -1,4 +1,4 @@
-import { ComponentType } from "discord.js";
+import { ComponentType, MessageFlags } from "discord.js";
 import {
   MAX_V2_COMPONENTS,
   MAX_V2_TEXT_CHARS,
@@ -48,7 +48,34 @@ function dropPostFooter(payload) {
   return last.startsWith("-# ") ? last.slice(3) : last;
 }
 
-function isValidDropV2Payload(payload) {
+function dropPostSelectMenus(payload) {
+  const selects = [];
+  walkV2Components(payload?.components, (comp) => {
+    if (comp.type === ComponentType.StringSelect) {
+      selects.push(comp);
+    }
+  });
+  return selects;
+}
+
+function isEphemeralPayload(payload) {
+  const flags = payload?.flags;
+  if (typeof flags?.has === "function") {
+    return Boolean(flags.has(MessageFlags.Ephemeral));
+  }
+  if (Array.isArray(flags)) {
+    return flags.includes(MessageFlags.Ephemeral);
+  }
+  if (typeof flags === "bigint") {
+    return (flags & BigInt(MessageFlags.Ephemeral)) !== 0n;
+  }
+  if (typeof flags === "number" && Number.isInteger(flags)) {
+    return (BigInt(flags) & BigInt(MessageFlags.Ephemeral)) !== 0n;
+  }
+  return false;
+}
+
+function isValidV2Message(payload) {
   return (
     hasComponentsV2Flag(payload) &&
     payload?.content === undefined &&
@@ -56,10 +83,17 @@ function isValidDropV2Payload(payload) {
     Array.isArray(payload?.allowedMentions?.parse) &&
     payload.allowedMentions.parse.length === 0 &&
     Array.isArray(payload?.components) &&
-    payload.components.length === 1 &&
-    dropPostContainer(payload)?.type === ComponentType.Container &&
+    payload.components.length >= 1 &&
     countV2Components(payload.components) <= MAX_V2_COMPONENTS &&
     countV2TextDisplayChars(payload.components) <= MAX_V2_TEXT_CHARS
+  );
+}
+
+function isValidDropV2Payload(payload) {
+  return (
+    isValidV2Message(payload) &&
+    payload.components.length === 1 &&
+    dropPostContainer(payload)?.type === ComponentType.Container
   );
 }
 
@@ -68,6 +102,9 @@ export {
   dropPostContainer,
   dropPostFooter,
   dropPostMediaUrls,
+  dropPostSelectMenus,
   dropPostText,
+  isEphemeralPayload,
   isValidDropV2Payload,
+  isValidV2Message,
 };

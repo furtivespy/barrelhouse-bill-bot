@@ -673,7 +673,8 @@ describe("DropCloser", () => {
       expect(isValidDropV2Payload(edits[0].payload)).toBe(true);
       expect(dropPostFooter(edits[0].payload)).toBe("Locked");
       expect(dropPostButtons(edits[0].payload)[0].disabled).toBe(true);
-      expect(privates[0].content).toContain("Drop posted in <#channel-1> and locked");
+      expect(isValidDropV2Payload(privates[0])).toBe(true);
+      expect(dropPostText(privates[0])).toContain("Drop posted in <#channel-1> and locked");
     } finally {
       client.dropCloser.stop();
       store.close();
@@ -893,7 +894,8 @@ describe("DropCloser", () => {
       expect(isValidDropV2Payload(postedPayload)).toBe(true);
       expect(dropPostFooter(postedPayload)).toBe("Locked");
       expect(dropPostButtons(postedPayload)[0].disabled).toBe(true);
-      expect(privates[0].content).toContain("Drop posted in <#channel-1> and locked");
+      expect(isValidDropV2Payload(privates[0])).toBe(true);
+      expect(dropPostText(privates[0])).toContain("Drop posted in <#channel-1> and locked");
     } finally {
       client.dropCloser.stop();
       store.close();
@@ -936,8 +938,9 @@ describe("DropCloser", () => {
       const drop = await command.button(interaction);
 
       expect(drop.status).toBe("closed");
-      expect(privates[0].content).not.toContain("Drop posted in <#channel-1> and locked");
-      expect(privates[0].content).toMatch(/could not be updated/);
+      expect(isValidDropV2Payload(privates[0])).toBe(true);
+      expect(dropPostText(privates[0])).not.toContain("Drop posted in <#channel-1> and locked");
+      expect(dropPostText(privates[0])).toMatch(/could not be updated/);
     } finally {
       client.dropCloser.stop();
       store.close();
