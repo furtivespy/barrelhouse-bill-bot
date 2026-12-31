@@ -19,6 +19,7 @@ import {
   toPlainComponent,
 } from "../src/util/discordV2.js";
 import {
+  DISCORD_UPLOAD_FILE_TYPES,
   DropImageError,
   MAX_IMAGE_BYTES,
   buildDropImageAttachment,
@@ -42,6 +43,7 @@ import {
 } from "./helpers/dropV2.js";
 import {
   buildResumePromptPayload,
+  buildStepModal,
   buildWizardCanceledPayload,
   buildWizardPublishConfirmationPayload,
   buildWizardStepPayload,
@@ -1211,5 +1213,76 @@ describe("wizard Components V2 views", () => {
     expect(isValidDropV2Payload(noLinkConfirm)).toBe(true);
     expect(dropPostText(noLinkConfirm)).toContain("could not be updated");
     expect(dropPostButtons(noLinkConfirm)).toEqual([]);
+  });
+
+  test("all four wizard modals lead with a short TextDisplayBuilder and use LabelBuilder for fields", () => {
+    const sampleValues = {
+      bottleName: "Blanton's Gold",
+      description: "Rich caramel and oak.",
+      price: "$129.99",
+      location: "Liquor Barn New Circle",
+      closeTime: "2027-05-01 18:00",
+      bottleLimit: 12,
+      maxPerPerson: 2,
+    };
+
+    for (const mode of ["create", "edit"]) {
+      const basics = buildStepModal(mode, "basics", "id-1", sampleValues).toJSON();
+      expect(basics.custom_id).toBe(
+        mode === "edit" ? editModalCustomId("basics", "id-1") : wizModalCustomId("basics", "id-1")
+      );
+      expect(basics.components).toHaveLength(4);
+      expect(basics.components[0].type).toBe(ComponentType.TextDisplay);
+      expect(basics.components[0].content.length).toBeGreaterThan(0);
+      expect(basics.components.slice(1).every((c) => c.type === ComponentType.Label)).toBe(true);
+      expect(basics.components[1].component.custom_id).toBe("bottle_name");
+      expect(basics.components[1].component.value).toBe("Blanton's Gold");
+      expect(basics.components[2].component.custom_id).toBe("description");
+      expect(basics.components[2].component.value).toBe("Rich caramel and oak.");
+      expect(basics.components[3].component.custom_id).toBe("price");
+      expect(basics.components[3].component.value).toBe("$129.99");
+
+      const picture = buildStepModal(mode, "picture", "id-1", sampleValues).toJSON();
+      expect(picture.custom_id).toBe(
+        mode === "edit" ? editModalCustomId("picture", "id-1") : wizModalCustomId("picture", "id-1")
+      );
+      expect(picture.components).toHaveLength(3);
+      expect(picture.components[0].type).toBe(ComponentType.TextDisplay);
+      expect(picture.components[0].content.length).toBeGreaterThan(0);
+      // Intro copy must not duplicate the upload field's format/size description
+      expect(picture.components[0].content).not.toMatch(/8\s*MB|PNG|WebP/i);
+      expect(picture.components.slice(1).every((c) => c.type === ComponentType.Label)).toBe(true);
+      expect(picture.components[1].description).toBe("PNG, JPG, GIF, or WebP (max 8 MB)");
+      expect(picture.components[1].component.type).toBe(ComponentType.FileUpload);
+      expect(picture.components[1].component.custom_id).toBe("image_file");
+      expect(picture.components[1].component.file_types).toEqual([...DISCORD_UPLOAD_FILE_TYPES]);
+      expect(picture.components[2].component.custom_id).toBe("image_url");
+
+      const pickup = buildStepModal(mode, "pickup", "id-1", sampleValues).toJSON();
+      expect(pickup.custom_id).toBe(
+        mode === "edit" ? editModalCustomId("pickup", "id-1") : wizModalCustomId("pickup", "id-1")
+      );
+      expect(pickup.components).toHaveLength(3);
+      expect(pickup.components[0].type).toBe(ComponentType.TextDisplay);
+      expect(pickup.components[0].content.length).toBeGreaterThan(0);
+      expect(pickup.components.slice(1).every((c) => c.type === ComponentType.Label)).toBe(true);
+      expect(pickup.components[1].component.custom_id).toBe("location");
+      expect(pickup.components[1].component.value).toBe("Liquor Barn New Circle");
+      expect(pickup.components[2].component.custom_id).toBe("close_time");
+      expect(pickup.components[2].component.value).toBe("2027-05-01 18:00");
+
+      const counts = buildStepModal(mode, "counts", "id-1", sampleValues).toJSON();
+      expect(counts.custom_id).toBe(
+        mode === "edit" ? editModalCustomId("counts", "id-1") : wizModalCustomId("counts", "id-1")
+      );
+      expect(counts.components).toHaveLength(3);
+      expect(counts.components[0].type).toBe(ComponentType.TextDisplay);
+      expect(counts.components[0].content.length).toBeGreaterThan(0);
+      expect(counts.components.slice(1).every((c) => c.type === ComponentType.Label)).toBe(true);
+      expect(counts.components[1].component.custom_id).toBe("bottle_limit");
+      expect(counts.components[1].component.value).toBe("12");
+      expect(counts.components[2].component.custom_id).toBe("max_per_person");
+      expect(counts.components[2].component.value).toBe("2");
+    }
   });
 });

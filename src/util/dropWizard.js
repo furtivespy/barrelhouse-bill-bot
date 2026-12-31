@@ -268,6 +268,11 @@ function buildStepModal(mode, step, id, values = {}) {
     return new ModalBuilder()
       .setCustomId(customId)
       .setTitle(mode === "edit" ? "Edit Drop Basics" : "Step 1: Drop Basics")
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          "Set the bottle name, description, and optional price shown on the drop post."
+        )
+      )
       .addLabelComponents(
         new LabelBuilder().setLabel("Bottle name").setTextInputComponent(bottleInput),
         new LabelBuilder().setLabel("Description").setTextInputComponent(descriptionInput),
@@ -293,6 +298,11 @@ function buildStepModal(mode, step, id, values = {}) {
     return new ModalBuilder()
       .setCustomId(customId)
       .setTitle(mode === "edit" ? "Edit Drop Picture" : "Step 2: Drop Picture")
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          "Choose a bottle photo for the drop post by uploading a file or pasting an image link."
+        )
+      )
       .addLabelComponents(
         new LabelBuilder()
           .setLabel("Upload picture")
@@ -324,6 +334,11 @@ function buildStepModal(mode, step, id, values = {}) {
     return new ModalBuilder()
       .setCustomId(customId)
       .setTitle(mode === "edit" ? "Edit Pickup Details" : "Step 3: Pickup Details")
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          "Set where members pick up bottles and an optional time to automatically lock sign-ups."
+        )
+      )
       .addLabelComponents(
         new LabelBuilder().setLabel("Pickup location").setTextInputComponent(locationInput),
         new LabelBuilder().setLabel("Close time (optional)").setTextInputComponent(closeTimeInput)
@@ -350,6 +365,11 @@ function buildStepModal(mode, step, id, values = {}) {
     return new ModalBuilder()
       .setCustomId(customId)
       .setTitle(mode === "edit" ? "Edit Bottle Counts" : "Step 4: Bottle Counts")
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          "Set how many bottles are available in total and the maximum each person can request."
+        )
+      )
       .addLabelComponents(
         new LabelBuilder().setLabel("Total bottle count (1-1000)").setTextInputComponent(totalInput),
         new LabelBuilder()
