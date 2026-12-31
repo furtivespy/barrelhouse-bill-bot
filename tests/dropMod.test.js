@@ -8,6 +8,7 @@ import DropStore from "../src/db/drops.js";
 import {
   DROP_MANAGE_DENIED,
   SIGNUP_CSV_HEADERS,
+  buildDropManageDeniedPayload,
   buildModListPayload,
   buildSignupCsv,
   csvFilename,
@@ -23,7 +24,7 @@ import {
   rosterSections,
 } from "../src/util/dropMod.js";
 import { inButtonCustomId } from "../src/util/dropPost.js";
-import { dropPostText, isValidDropV2Payload } from "./helpers/dropV2.js";
+import { dropPostText, isEphemeralPayload, isValidDropV2Payload } from "./helpers/dropV2.js";
 
 function silentLogger() {
   return {
@@ -430,9 +431,50 @@ describe("/drop list, remove, pickup, export", () => {
       replies.push(privatePayload(interaction));
     }
 
-    expect(replies.every((payload) => payload.content === DROP_MANAGE_DENIED)).toBe(true);
-    expect(replies.every((payload) => payload.flags === MessageFlags.Ephemeral)).toBe(true);
+    expect(replies.every((payload) => isValidDropV2Payload(payload))).toBe(true);
+    expect(replies.every((payload) => isEphemeralPayload(payload))).toBe(true);
+    expect(replies.every((payload) => dropPostText(payload).includes(DROP_MANAGE_DENIED))).toBe(
+      true
+    );
     expect(store.getSignup("drop-1", "user-1").status).toBe("allocated");
+    store.close();
+  });
+
+  test("buildDropManageDeniedPayload renders role mention, role name, and unconfigured hint as V2", () => {
+    const byName = buildDropManageDeniedPayload("Drop Mods");
+    expect(isValidDropV2Payload(byName)).toBe(true);
+    expect(dropPostText(byName)).toContain(
+      "Only members with the `Drop Mods` role can use /drop commands."
+    );
+
+    const byId = buildDropManageDeniedPayload("<@&987654321>");
+    expect(isValidDropV2Payload(byId)).toBe(true);
+    expect(dropPostText(byId)).toContain(
+      "Only members with the <@&987654321> role can use /drop commands."
+    );
+
+    const unconfigured = buildDropManageDeniedPayload("");
+    expect(isValidDropV2Payload(unconfigured)).toBe(true);
+    expect(dropPostText(unconfigured)).toContain("No mod role is configured for /drop commands.");
+    expect(dropPostText(unconfigured)).toContain(
+      "-# Ask an admin to set `modRole` with `/settings set`."
+    );
+  });
+
+  test("drop command errors with next-step hints render as private V2 containers", async () => {
+    const store = memoryDrops();
+    const command = new Drop(dropClient(store));
+    const interaction = commandInteraction({ subcommand: "list" });
+
+    await command.execute(interaction);
+
+    const payload = privatePayload(interaction);
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    expect(isEphemeralPayload(payload)).toBe(true);
+    expect(dropPostText(payload)).toContain("No drop found in this channel.");
+    expect(dropPostText(payload)).toContain(
+      "-# Create one with /drop create or pass the drop option."
+    );
     store.close();
   });
 
@@ -495,7 +537,8 @@ describe("/drop list, remove, pickup, export", () => {
 
     await command.execute(interaction);
 
-    expect(privatePayload(interaction).content).toBe("That person is not on this drop.");
+    expect(isValidDropV2Payload(privatePayload(interaction))).toBe(true);
+    expect(dropPostText(privatePayload(interaction))).toContain("That person is not on this drop.");
     expect(store.listSignups("drop-1")).toHaveLength(3);
     store.close();
   });
@@ -578,7 +621,8 @@ describe("/drop list, remove, pickup, export", () => {
       values: { user: { id: "user-3" }, status: "picked_up" },
     });
     await command.execute(waitlisted);
-    expect(privatePayload(waitlisted).content).toMatch(/only allocated/i);
+    expect(isValidDropV2Payload(privatePayload(waitlisted))).toBe(true);
+    expect(dropPostText(privatePayload(waitlisted))).toMatch(/only allocated/i);
     store.close();
   });
 
@@ -714,7 +758,9 @@ describe("/drop list, remove, pickup, export", () => {
       reply: async (payload) => replies.push(payload),
     });
 
-    expect(replies[0].content).toBe(DROP_MANAGE_DENIED);
+    expect(isValidDropV2Payload(replies[0])).toBe(true);
+    expect(isEphemeralPayload(replies[0])).toBe(true);
+    expect(dropPostText(replies[0])).toContain(DROP_MANAGE_DENIED);
     expect(store.getSignup("drop-1", "user-1").pickupStatus).toBe("pending");
     store.close();
   });

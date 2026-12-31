@@ -560,7 +560,8 @@ describe("/drop max command", () => {
       isMod: false,
     });
     await command.execute(nonMod);
-    expect(privatePayload(nonMod).content).toMatch(/role can use \/drop/);
+    expect(isValidDropV2Payload(privatePayload(nonMod))).toBe(true);
+    expect(dropPostText(privatePayload(nonMod))).toMatch(/role can use \/drop/);
 
     const same = makeInteraction({ subcommand: "max", values: { value: 2 } });
     await command.execute(same);
@@ -632,7 +633,10 @@ describe("/drop list Change max button, modal, and audit display", () => {
       fields: { [MAX_MODAL_FIELD_ID]: "99" },
     });
     await command.modal(badModal);
-    expect(privatePayload(badModal).content).toBe("max_per_person must be an integer between 1 and 25");
+    expect(isValidDropV2Payload(privatePayload(badModal))).toBe(true);
+    expect(dropPostText(privatePayload(badModal))).toContain(
+      "max_per_person must be an integer between 1 and 25"
+    );
 
     // Once locked, Change max button stops working with "This drop is locked."
     store.setDropStatus(drop.id, "closed");

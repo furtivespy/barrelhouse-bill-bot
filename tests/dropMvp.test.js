@@ -23,6 +23,7 @@ import {
   dropPostButtons,
   dropPostText,
   dropPostSelectMenus,
+  isEphemeralPayload,
   isValidDropV2Payload,
 } from "./helpers/dropV2.js";
 import { buildLevelCache, permlevel } from "../src/util/permissions.js";
@@ -493,10 +494,10 @@ describe("MVP mod role and drop channel integration", () => {
         perms: [PermissionsBitField.Flags.ManageMessages, PermissionsBitField.Flags.Administrator],
       });
       await routeInteraction(harness.client, nonModCreate);
-      expect(lastPrivateReply(nonModCreate)).toEqual({
-        content: formatDropManageDenied("Drop Mods"),
-        flags: MessageFlags.Ephemeral,
-      });
+      const deniedReply = lastPrivateReply(nonModCreate);
+      expect(isValidDropV2Payload(deniedReply)).toBe(true);
+      expect(isEphemeralPayload(deniedReply)).toBe(true);
+      expect(dropPostText(deniedReply)).toContain(formatDropManageDenied("Drop Mods"));
       expect(harness.drops.listDrops({ guildId: "guild-1" })).toHaveLength(0);
 
       // Member with Drop Mods role and NO Discord permission bits -> allowed to start wizard and publish

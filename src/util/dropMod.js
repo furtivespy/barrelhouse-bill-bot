@@ -8,6 +8,7 @@ import {
   TextInputStyle,
 } from "discord.js";
 import { DropValidationError, PICKUP_STATUSES } from "../db/drops.js";
+import { PERMISSION_ACCENT_COLOR, buildNoticeV2Payload } from "./discordV2.js";
 import { DROP_EMBED_COLOR, formatDropStatus } from "./dropPost.js";
 import { DEFAULT_SETTINGS, guildFromInteraction } from "./settings.js";
 
@@ -73,6 +74,24 @@ function formatDropManageDenied(modRole = DEFAULT_SETTINGS.modRole) {
   }
   const display = parsed.id ? `<@&${parsed.id}>` : `\`${parsed.name}\``;
   return `Only members with the ${display} role can use /drop commands.`;
+}
+
+function buildDropManageDeniedPayload(modRole = DEFAULT_SETTINGS.modRole) {
+  const parsed = parseRoleSetting(modRole);
+  if (!parsed) {
+    return buildNoticeV2Payload({
+      title: "Moderator role required",
+      message: "No mod role is configured for /drop commands.",
+      hint: "Ask an admin to set `modRole` with `/settings set`.",
+      accentColor: PERMISSION_ACCENT_COLOR,
+    });
+  }
+  const display = parsed.id ? `<@&${parsed.id}>` : `\`${parsed.name}\``;
+  return buildNoticeV2Payload({
+    title: "Moderator role required",
+    message: `Only members with the ${display} role can use /drop commands.`,
+    accentColor: PERMISSION_ACCENT_COLOR,
+  });
 }
 
 const DROP_MANAGE_DENIED = formatDropManageDenied(DEFAULT_SETTINGS.modRole);
@@ -672,6 +691,7 @@ export {
   SIGNUP_CSV_HEADERS,
   buildChangeMaxButton,
   buildChangeMaxModal,
+  buildDropManageDeniedPayload,
   buildModListPayload,
   buildPickupButtons,
   buildSignupCsv,
