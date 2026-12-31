@@ -115,14 +115,17 @@ async function sendErrorReply(interaction, content, options = {}) {
     accentColor: options.accentColor ?? ERROR_ACCENT_COLOR,
   };
   if (interaction.deferred || interaction.replied) {
-    const editPayload = buildNoticeV2Payload({
-      ...baseOptions,
-      ephemeral: false,
-    });
+    const editPayload = {
+      ...buildNoticeV2Payload({
+        ...baseOptions,
+        ephemeral: false,
+      }),
+      attachments: [],
+    };
     try {
       return await interaction.editReply(editPayload);
     } catch (editError) {
-      if (interaction.replied && typeof interaction.followUp === "function") {
+      if ((interaction.replied || interaction.deferred) && typeof interaction.followUp === "function") {
         return interaction.followUp(
           buildNoticeV2Payload({
             ...baseOptions,

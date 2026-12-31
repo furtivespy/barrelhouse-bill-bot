@@ -67,29 +67,32 @@ function parseChannelSetting(raw) {
   return { raw: trimmed, id: null, name };
 }
 
-function formatDropManageDenied(modRole = DEFAULT_SETTINGS.modRole) {
+function dropManageDeniedParts(modRole = DEFAULT_SETTINGS.modRole) {
   const parsed = parseRoleSetting(modRole);
   if (!parsed) {
-    return "No mod role is configured for /drop commands. Ask an admin to set `modRole` with `/settings set`.";
+    return {
+      message: "No mod role is configured for /drop commands.",
+      hint: "Ask an admin to set `modRole` with `/settings set`.",
+    };
   }
   const display = parsed.id ? `<@&${parsed.id}>` : `\`${parsed.name}\``;
-  return `Only members with the ${display} role can use /drop commands.`;
+  return {
+    message: `Only members with the ${display} role can use /drop commands.`,
+    hint: null,
+  };
+}
+
+function formatDropManageDenied(modRole = DEFAULT_SETTINGS.modRole) {
+  const { message, hint } = dropManageDeniedParts(modRole);
+  return hint ? `${message} ${hint}` : message;
 }
 
 function buildDropManageDeniedPayload(modRole = DEFAULT_SETTINGS.modRole) {
-  const parsed = parseRoleSetting(modRole);
-  if (!parsed) {
-    return buildNoticeV2Payload({
-      title: "Moderator role required",
-      message: "No mod role is configured for /drop commands.",
-      hint: "Ask an admin to set `modRole` with `/settings set`.",
-      accentColor: PERMISSION_ACCENT_COLOR,
-    });
-  }
-  const display = parsed.id ? `<@&${parsed.id}>` : `\`${parsed.name}\``;
+  const { message, hint } = dropManageDeniedParts(modRole);
   return buildNoticeV2Payload({
     title: "Moderator role required",
-    message: `Only members with the ${display} role can use /drop commands.`,
+    message,
+    hint,
     accentColor: PERMISSION_ACCENT_COLOR,
   });
 }

@@ -321,8 +321,42 @@ describe("interaction router", () => {
     expect(edits).toHaveLength(1);
     expect(isValidDropV2Payload(edits[0])).toBe(true);
     expect(isEphemeralPayload(edits[0])).toBe(false);
+    expect(edits[0].attachments).toEqual([]);
     expect(dropPostText(edits[0])).toContain(COMMAND_ERROR);
     expect(dropPostText(edits[0])).not.toContain("post-reply secret stack");
+  });
+
+  test("falls back to an ephemeral V2 followUp if editReply fails on a deferred interaction", async () => {
+    const followUps = [];
+    const client = clientWithCommands({
+      ping: {
+        async button() {
+          throw new Error("after defer failure");
+        },
+      },
+    });
+
+    await routeInteraction(
+      client,
+      baseInteraction({
+        isButton: () => true,
+        customId: "ping:again",
+        deferred: true,
+        replied: false,
+        editReply: async () => {
+          throw new Error("deferred editReply failed");
+        },
+        followUp: async (payload) => {
+          followUps.push(payload);
+        },
+      })
+    );
+
+    expect(followUps).toHaveLength(1);
+    expect(isValidDropV2Payload(followUps[0])).toBe(true);
+    expect(isEphemeralPayload(followUps[0])).toBe(true);
+    expect(dropPostText(followUps[0])).toContain(BUTTON_ERROR);
+    expect(dropPostText(followUps[0])).not.toContain("after defer failure");
   });
 
   test("falls back to an ephemeral V2 followUp if editReply fails on an already-replied interaction", async () => {
