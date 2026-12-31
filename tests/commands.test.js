@@ -1,10 +1,28 @@
 import { describe, expect, test } from "bun:test";
-import { InteractionContextType, MessageFlags, PermissionsBitField } from "discord.js";
+import {
+  ComponentType,
+  InteractionContextType,
+  MessageFlags,
+  PermissionsBitField,
+} from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
 import Ping from "../src/commands/slash/ping.js";
 import Settings from "../src/commands/slash/settings.js";
 import Status from "../src/commands/slash/status.js";
+import {
+  MAX_V2_COMPONENTS,
+  MAX_V2_TEXT_CHARS,
+  countV2Components,
+  countV2TextDisplayChars,
+  walkV2Components,
+} from "../src/util/discordV2.js";
 import { DEFAULT_SETTINGS, getSettings, writeSettings } from "../src/util/settings.js";
+import {
+  dropPostContainer,
+  dropPostText,
+  isEphemeralPayload,
+  isValidDropV2Payload,
+} from "./helpers/dropV2.js";
 import { memoryStore } from "./helpers/memoryStore.js";
 
 function silentLogger() {
@@ -119,8 +137,18 @@ function settingsClient() {
   };
 }
 
+function assertPrivateSettingsV2(payload) {
+  expect(isValidDropV2Payload(payload)).toBe(true);
+  expect(isEphemeralPayload(payload)).toBe(true);
+  expect(payload.content).toBeUndefined();
+  expect(payload.embeds).toBeUndefined();
+  expect(payload.allowedMentions).toEqual({ parse: [] });
+  expect(countV2Components(payload.components)).toBeLessThanOrEqual(MAX_V2_COMPONENTS);
+  expect(countV2TextDisplayChars(payload.components)).toBeLessThanOrEqual(MAX_V2_TEXT_CHARS);
+}
+
 describe("/settings", () => {
-  test("show lists merged guild settings", async () => {
+  test("show renders a private V2 container with setting rows, unset dropChannel explanation, and collapsed commands", async () => {
     const client = settingsClient();
     client.writeSettings("guild-1", { modRole: "Mods" });
     const command = new Settings(client);
@@ -133,12 +161,67 @@ describe("/settings", () => {
       reply: async (payload) => replies.push(payload),
     });
 
-    expect(replies[0].content).toContain("modRole: `Mods`");
-    expect(replies[0].content).toContain("adminRole: `Administrator`");
-    expect(replies[0].flags).toBe(MessageFlags.Ephemeral);
+    const reply = replies[0];
+    assertPrivateSettingsV2(reply);
+    const text = dropPostText(reply);
+    expect(text).toContain("## Server Settings");
+    expect(text).toContain("**`modRole`** — `Mods`");
+    expect(text).toContain("Role allowed to create and manage bottle drops.");
+    expect(text).toContain("**`adminRole`** — `Administrator`");
+    expect(text).toContain("**`systemNotice`** — `true`");
+    expect(text).toContain("**`dropChannel`** — _(not set — drops post in the current channel)_");
+
+    const container = dropPostContainer(reply);
+    const collapsibles = [];
+    walkV2Components([container], (comp) => {
+      if (comp.type === ComponentType.Collapsible) {
+        collapsibles.push(comp);
+      }
+    });
+    expect(collapsibles).toHaveLength(1);
+    expect(collapsibles[0].items).toHaveLength(1);
+    expect(collapsibles[0].items[0].expanded).toBe(false);
+    expect(text).toContain("/settings get");
+    expect(text).toContain("/settings set");
+    expect(text).toContain("/settings reset");
   });
 
-  test("set writes an override and get reads it back", async () => {
+  test("dropChannel renders as a channel mention when stored as a channel ID or mention", async () => {
+    const client = settingsClient();
+    const command = new Settings(client);
+    const replies = [];
+
+    await command.execute({
+      guildId: "guild-1",
+      guild: { id: "guild-1" },
+      options: {
+        getSubcommand: () => "set",
+        getString: (name) => (name === "key" ? "dropChannel" : "123456789012345678"),
+      },
+      reply: async (payload) => replies.push(payload),
+    });
+    await command.execute({
+      guildId: "guild-1",
+      guild: { id: "guild-1" },
+      options: { getSubcommand: () => "show", getString: () => null },
+      reply: async (payload) => replies.push(payload),
+    });
+    await command.execute({
+      guildId: "guild-1",
+      guild: { id: "guild-1" },
+      options: { getSubcommand: () => "get", getString: () => "dropChannel" },
+      reply: async (payload) => replies.push(payload),
+    });
+
+    expect(client.getSettings({ id: "guild-1" }).dropChannel).toBe("123456789012345678");
+    for (const reply of replies) {
+      assertPrivateSettingsV2(reply);
+      expect(dropPostText(reply)).toContain("<#123456789012345678>");
+      expect(dropPostText(reply)).not.toContain("`123456789012345678`");
+    }
+  });
+
+  test("set writes an override and get reads it back in private V2 containers", async () => {
     const client = settingsClient();
     const command = new Settings(client);
     const replies = [];
@@ -163,8 +246,10 @@ describe("/settings", () => {
     });
 
     expect(client.getSettings({ id: "guild-1" }).modRole).toBe("Cool Mods");
-    expect(replies[0].content).toBe("modRole set to `Cool Mods`");
-    expect(replies[1].content).toBe("modRole is currently `Cool Mods`");
+    assertPrivateSettingsV2(replies[0]);
+    assertPrivateSettingsV2(replies[1]);
+    expect(dropPostText(replies[0])).toContain("**`modRole`** set to `Cool Mods`");
+    expect(dropPostText(replies[1])).toContain("**`modRole`** is currently `Cool Mods`");
   });
 
   test("show uses guildId when guild is null", async () => {
@@ -180,7 +265,8 @@ describe("/settings", () => {
       reply: async (payload) => replies.push(payload),
     });
 
-    expect(replies[0].content).toContain("modRole: `Mods`");
+    assertPrivateSettingsV2(replies[0]);
+    expect(dropPostText(replies[0])).toContain("**`modRole`** — `Mods`");
   });
 
   test("set uses guildId when interaction.guild is missing", async () => {
@@ -200,7 +286,8 @@ describe("/settings", () => {
     });
 
     expect(client.getSettings("guild-1").modRole).toBe("Night Watch");
-    expect(replies[0].content).toBe("modRole already has that value.");
+    assertPrivateSettingsV2(replies[0]);
+    expect(dropPostText(replies[0])).toContain("**`modRole`** already has that value (`Night Watch`).");
 
     await command.execute({
       guildId: "guild-1",
@@ -212,7 +299,8 @@ describe("/settings", () => {
       reply: async (payload) => replies.push(payload),
     });
     expect(client.getSettings("guild-1").modRole).toBe("Staff");
-    expect(replies[1].content).toBe("modRole set to `Staff`");
+    assertPrivateSettingsV2(replies[1]);
+    expect(dropPostText(replies[1])).toContain("**`modRole`** set to `Staff`");
   });
 
   test("reset restores the default and drops the override", async () => {
@@ -233,6 +321,69 @@ describe("/settings", () => {
 
     expect(client.getSettings({ id: "guild-1" }).adminRole).toBe("Administrator");
     expect(client.settings.get("guild-1").adminRole).toBeUndefined();
-    expect(replies[0].content).toContain("reset to default `Administrator`");
+    assertPrivateSettingsV2(replies[0]);
+    expect(dropPostText(replies[0])).toContain("reset to default `Administrator`");
+  });
+
+  test("guard and validation replies return private V2 containers", async () => {
+    const client = settingsClient();
+    const command = new Settings(client);
+    const replies = [];
+
+    await command.execute({
+      guildId: null,
+      guild: null,
+      options: { getSubcommand: () => "show", getString: () => null },
+      reply: async (payload) => replies.push(payload),
+    });
+    await command.execute({
+      guildId: "guild-1",
+      guild: { id: "guild-1" },
+      options: { getSubcommand: () => "get", getString: () => "unknownKey" },
+      reply: async (payload) => replies.push(payload),
+    });
+    await command.execute({
+      guildId: "guild-1",
+      guild: { id: "guild-1" },
+      options: { getSubcommand: () => "bogus", getString: () => "modRole" },
+      reply: async (payload) => replies.push(payload),
+    });
+
+    expect(replies).toHaveLength(3);
+    for (const reply of replies) {
+      assertPrivateSettingsV2(reply);
+    }
+    expect(dropPostText(replies[0])).toContain("Use `/settings` in a server.");
+    expect(dropPostText(replies[1])).toContain("Unknown setting `unknownKey`");
+    expect(dropPostText(replies[2])).toContain("Unknown settings action.");
+  });
+
+  test("stays within V2 text and component limits even with oversized setting values", async () => {
+    const client = settingsClient();
+    const huge = "x".repeat(2500);
+    client.writeSettings("guild-1", {
+      modRole: huge,
+      adminRole: `\`${huge}\``,
+      dropChannel: huge,
+    });
+    const command = new Settings(client);
+    const replies = [];
+
+    await command.execute({
+      guildId: "guild-1",
+      guild: { id: "guild-1" },
+      options: { getSubcommand: () => "show", getString: () => null },
+      reply: async (payload) => replies.push(payload),
+    });
+    await command.execute({
+      guildId: "guild-1",
+      guild: { id: "guild-1" },
+      options: { getSubcommand: () => "get", getString: () => "adminRole" },
+      reply: async (payload) => replies.push(payload),
+    });
+
+    for (const reply of replies) {
+      assertPrivateSettingsV2(reply);
+    }
   });
 });
