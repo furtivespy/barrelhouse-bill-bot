@@ -2,11 +2,15 @@ import {
   InteractionContextType,
   SlashCommandBuilder,
   PermissionsBitField,
-  MessageFlags,
 } from "discord.js";
 import SlashCommand from "../../base/SlashCommand.js";
 import {
   SETTINGS_KEYS,
+  buildSettingGetMessage,
+  buildSettingResetMessage,
+  buildSettingSetMessage,
+  buildSettingsNoticeMessage,
+  buildSettingsShowMessage,
   guildFromInteraction,
   isKnownSettingKey,
   resolveDefaults,
@@ -18,10 +22,6 @@ function addKeyOption(option, description) {
     .setDescription(description)
     .setRequired(true)
     .addChoices(...SETTINGS_KEYS.map((key) => ({ name: key, value: key })));
-}
-
-function formatSettingValue(value) {
-  return value === "" || value == null ? "_(not set)_" : `\`${value}\``;
 }
 
 class Settings extends SlashCommand {
@@ -67,16 +67,14 @@ class Settings extends SlashCommand {
       );
   }
 
-  formatSettings(settings) {
-    return SETTINGS_KEYS.map((key) => `${key}: ${formatSettingValue(settings[key])}`).join("\n");
-  }
-
   async execute(interaction) {
     if (!interaction.guildId) {
-      await interaction.reply({
-        content: "Use /settings in a server.",
-        flags: MessageFlags.Ephemeral,
-      });
+      await interaction.reply(
+        buildSettingsNoticeMessage({
+          title: "Server Settings",
+          body: "Use `/settings` in a server.",
+        })
+      );
       return;
     }
 
@@ -89,60 +87,51 @@ class Settings extends SlashCommand {
     };
 
     if (subcommand === "show") {
-      await interaction.reply({
-        content: `**Guild settings**\n${this.formatSettings(settings)}`,
-        flags: MessageFlags.Ephemeral,
-      });
+      await interaction.reply(buildSettingsShowMessage(settings));
       return;
     }
 
     const key = interaction.options.getString("key");
     if (!isKnownSettingKey(key)) {
-      await interaction.reply({
-        content: `Unknown setting \`${key}\`. Known keys: ${SETTINGS_KEYS.join(", ")}`,
-        flags: MessageFlags.Ephemeral,
-      });
+      await interaction.reply(
+        buildSettingsNoticeMessage({
+          title: "Unknown Setting",
+          body: `Unknown setting \`${key}\`. Known keys: ${SETTINGS_KEYS.join(", ")}`,
+        })
+      );
       return;
     }
 
     if (subcommand === "get") {
-      await interaction.reply({
-        content: `${key} is currently ${formatSettingValue(settings[key])}`,
-        flags: MessageFlags.Ephemeral,
-      });
+      await interaction.reply(buildSettingGetMessage(key, settings[key]));
       return;
     }
 
     if (subcommand === "set") {
       const value = interaction.options.getString("value");
       if (value === settings[key]) {
-        await interaction.reply({
-          content: `${key} already has that value.`,
-          flags: MessageFlags.Ephemeral,
-        });
+        await interaction.reply(
+          buildSettingSetMessage(key, settings[key], { unchanged: true })
+        );
         return;
       }
       this.client.writeSettings(interaction.guildId, { [key]: value });
-      await interaction.reply({
-        content: `${key} set to ${formatSettingValue(value)}`,
-        flags: MessageFlags.Ephemeral,
-      });
+      await interaction.reply(buildSettingSetMessage(key, value));
       return;
     }
 
     if (subcommand === "reset") {
       this.client.writeSettings(interaction.guildId, { [key]: defaults[key] });
-      await interaction.reply({
-        content: `${key} reset to default ${formatSettingValue(defaults[key])}`,
-        flags: MessageFlags.Ephemeral,
-      });
+      await interaction.reply(buildSettingResetMessage(key, defaults[key]));
       return;
     }
 
-    await interaction.reply({
-      content: "Unknown settings action.",
-      flags: MessageFlags.Ephemeral,
-    });
+    await interaction.reply(
+      buildSettingsNoticeMessage({
+        title: "Server Settings",
+        body: "Unknown settings action.",
+      })
+    );
   }
 }
 

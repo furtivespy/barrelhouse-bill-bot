@@ -23,6 +23,7 @@ import {
   dropPostButtons,
   dropPostText,
   dropPostSelectMenus,
+  isEphemeralPayload,
   isValidDropV2Payload,
 } from "./helpers/dropV2.js";
 import { buildLevelCache, permlevel } from "../src/util/permissions.js";
@@ -532,7 +533,10 @@ describe("MVP mod role and drop channel integration", () => {
         roleIds: ["role-admin"],
       });
       await routeInteraction(harness.client, setNumeric);
-      expect(lastPrivateReply(setNumeric).content).toBe("dropChannel set to `<#999000111>`");
+      const setNumericReply = lastPrivateReply(setNumeric);
+      expect(isValidDropV2Payload(setNumericReply)).toBe(true);
+      expect(isEphemeralPayload(setNumericReply)).toBe(true);
+      expect(dropPostText(setNumericReply)).toContain("**`dropChannel`** set to <#999000111>");
 
       // Mod publishes drop from #mod-chat -> posts to #vip-drops
       const draft1 = harness.seedReadyDraft({
@@ -597,7 +601,12 @@ describe("MVP mod role and drop channel integration", () => {
         roleIds: ["role-admin"],
       });
       await routeInteraction(harness.client, reset);
-      expect(lastPrivateReply(reset).content).toBe("dropChannel reset to default _(not set)_");
+      const resetReply = lastPrivateReply(reset);
+      expect(isValidDropV2Payload(resetReply)).toBe(true);
+      expect(isEphemeralPayload(resetReply)).toBe(true);
+      expect(dropPostText(resetReply)).toContain(
+        "**`dropChannel`** reset to default _(not set — drops post in the current channel)_"
+      );
 
       const currentChannelPublish = harness.makeButtonInteraction({
         customId: wizPublishCustomId(draftBad.id),
@@ -780,7 +789,12 @@ describe("MVP mod role and drop channel integration", () => {
       });
       await routeInteraction(harness.client, reset);
 
-      expect(lastPrivateReply(reset).content).toBe("dropChannel reset to default `#bottle-drops`");
+      const resetReply = lastPrivateReply(reset);
+      expect(isValidDropV2Payload(resetReply)).toBe(true);
+      expect(isEphemeralPayload(resetReply)).toBe(true);
+      expect(dropPostText(resetReply)).toContain(
+        "**`dropChannel`** reset to default `#bottle-drops`"
+      );
     } finally {
       harness.close();
     }
