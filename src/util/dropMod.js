@@ -3,11 +3,12 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  LabelBuilder,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
 } from "discord.js";
-import { DropValidationError, PICKUP_STATUSES } from "../db/drops.js";
+import { DropValidationError, MAX_PER_PERSON_LIMIT, PICKUP_STATUSES } from "../db/drops.js";
 import { DROP_EMBED_COLOR, formatDropStatus } from "./dropPost.js";
 import { DEFAULT_SETTINGS, guildFromInteraction } from "./settings.js";
 
@@ -439,7 +440,6 @@ function buildChangeMaxButton(dropId, { disabled = false } = {}) {
 function buildChangeMaxModal(drop) {
   const input = new TextInputBuilder()
     .setCustomId(MAX_MODAL_FIELD_ID)
-    .setLabel("New max per person (1-25)")
     .setStyle(TextInputStyle.Short)
     .setRequired(true)
     .setMaxLength(2)
@@ -450,7 +450,14 @@ function buildChangeMaxModal(drop) {
   return new ModalBuilder()
     .setCustomId(maxModalCustomId(drop.id))
     .setTitle("Change max per person")
-    .addComponents(new ActionRowBuilder().addComponents(input));
+    .addLabelComponents(
+      new LabelBuilder()
+        .setLabel(`New max per person (1-${MAX_PER_PERSON_LIMIT})`)
+        .setDescription(
+          "Raising the max announces it by default. Lowering it does not take bottles away."
+        )
+        .setTextInputComponent(input)
+    );
 }
 
 function formatMaxChangeReply(

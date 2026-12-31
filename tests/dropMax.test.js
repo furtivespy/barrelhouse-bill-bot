@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MessageFlags } from "discord.js";
+import { ComponentType, MessageFlags } from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
 import DropStore, {
   DropNotOpenError,
@@ -12,6 +12,7 @@ import DropStore, {
 import { DropCloser } from "../src/util/dropCloser.js";
 import {
   MAX_MODAL_FIELD_ID,
+  buildChangeMaxModal,
   buildModListPayload,
   formatLastMaxChange,
   formatMaxChangeReply,
@@ -608,13 +609,21 @@ describe("/drop list Change max button, modal, and audit display", () => {
     expect(lastRowButtons[0].label).toBe("Change max");
     expect(lastRowButtons[0].custom_id).toBe(maxButtonCustomId(drop.id));
 
-    // Clicking Change max opens a modal pre-filled with current max
+    // Clicking Change max opens a label-based modal pre-filled with current max
     const btnInteraction = makeInteraction({ customId: maxButtonCustomId(drop.id) });
     await command.button(btnInteraction);
     expect(btnInteraction.modals).toHaveLength(1);
     const modalJson = btnInteraction.modals[0].toJSON();
     expect(modalJson.custom_id).toBe(maxModalCustomId(drop.id));
-    expect(modalJson.components[0].components[0].value).toBe("2");
+    expect(modalJson.components).toHaveLength(1);
+    expect(modalJson.components[0].type).toBe(ComponentType.Label);
+    expect(modalJson.components[0].label).toBe("New max per person (1-25)");
+    expect(modalJson.components[0].description).toMatch(/raising.*announces/i);
+    expect(modalJson.components[0].description).toMatch(/lowering.*not take bottles away/i);
+    expect(modalJson.components[0].component.type).toBe(ComponentType.TextInput);
+    expect(modalJson.components[0].component.custom_id).toBe(MAX_MODAL_FIELD_ID);
+    expect(modalJson.components[0].component.value).toBe("2");
+    expect(modalJson.components[0].component.label).toBeUndefined();
 
     // Submitting modal raises max to 3 and announces
     const modalSubmit = makeInteraction({
@@ -641,6 +650,26 @@ describe("/drop list Change max button, modal, and audit display", () => {
     expect(privatePayload(lockedBtn).content).toBe("This drop is locked.");
 
     store.close();
+  });
+
+  test("buildChangeMaxModal uses LabelBuilder and omits value when maxPerPerson is unset", () => {
+    const modalJson = buildChangeMaxModal({ id: "drop-99", maxPerPerson: null }).toJSON();
+    expect(modalJson.custom_id).toBe(maxModalCustomId("drop-99"));
+    expect(modalJson.title).toBe("Change max per person");
+    expect(modalJson.components).toHaveLength(1);
+    const [label] = modalJson.components;
+    expect(label.type).toBe(ComponentType.Label);
+    expect(label.label).toBe("New max per person (1-25)");
+    expect(label.description).toBe(
+      "Raising the max announces it by default. Lowering it does not take bottles away."
+    );
+    expect(label.description.length).toBeLessThanOrEqual(100);
+    expect(label.component.type).toBe(ComponentType.TextInput);
+    expect(label.component.custom_id).toBe(MAX_MODAL_FIELD_ID);
+    expect(label.component.required).toBe(true);
+    expect(label.component.max_length).toBe(2);
+    expect(label.component.value).toBeUndefined();
+    expect(label.component.label).toBeUndefined();
   });
 
   test("applyMaxChange records announced:true when a stale snapshot turns into a raise", async () => {
