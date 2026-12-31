@@ -1,5 +1,10 @@
 import { MessageFlags } from "discord.js";
 import {
+  ERROR_ACCENT_COLOR,
+  PERMISSION_ACCENT_COLOR,
+  buildNoticeV2Payload,
+} from "../util/discordV2.js";
+import {
   checkCommandPermission,
   permissionContext,
   shouldSendPermissionNotice,
@@ -102,14 +107,41 @@ function errorContent(kind) {
   }
 }
 
-async function sendErrorReply(interaction, content) {
+async function sendErrorReply(interaction, content, options = {}) {
+  const baseOptions = {
+    title: options.title ?? "Something went wrong",
+    message: content,
+    hint: options.hint ?? null,
+    accentColor: options.accentColor ?? ERROR_ACCENT_COLOR,
+  };
   if (interaction.deferred || interaction.replied) {
-    return interaction.editReply({ content });
+    const editPayload = {
+      ...buildNoticeV2Payload({
+        ...baseOptions,
+        ephemeral: false,
+      }),
+      attachments: [],
+    };
+    try {
+      return await interaction.editReply(editPayload);
+    } catch (editError) {
+      if ((interaction.replied || interaction.deferred) && typeof interaction.followUp === "function") {
+        return interaction.followUp(
+          buildNoticeV2Payload({
+            ...baseOptions,
+            ephemeral: true,
+          })
+        );
+      }
+      throw editError;
+    }
   }
-  return interaction.reply({
-    content,
-    flags: MessageFlags.Ephemeral,
-  });
+  return interaction.reply(
+    buildNoticeV2Payload({
+      ...baseOptions,
+      ephemeral: true,
+    })
+  );
 }
 
 function attachSettings(client, interaction) {
@@ -150,7 +182,10 @@ async function denyPermission(interaction, kind, permission) {
     return;
   }
   if (shouldSendPermissionNotice(interaction.settings)) {
-    await sendErrorReply(interaction, permission.message);
+    await sendErrorReply(interaction, permission.message, {
+      title: "Permission required",
+      accentColor: PERMISSION_ACCENT_COLOR,
+    });
     return;
   }
   // systemNotice "false" suppresses the denial text, but Discord still needs
@@ -212,7 +247,13 @@ async function routeInteraction(client, interaction) {
   } catch (error) {
     client.logger?.error(error, "interactionCreate");
     try {
-      await sendErrorReply(interaction, errorContent(kind));
+      if (kind === "autocomplete") {
+        if (!interaction.responded && typeof interaction.respond === "function") {
+          await interaction.respond([]);
+        }
+      } else {
+        await sendErrorReply(interaction, errorContent(kind));
+      }
     } catch (replyError) {
       client.logger?.error(replyError, "interactionCreate");
     }

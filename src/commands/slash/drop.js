@@ -19,6 +19,7 @@ import {
   SignupNotFoundError,
   requiredMaxPerPerson,
 } from "../../db/drops.js";
+import { ERROR_ACCENT_COLOR, buildNoticeV2Payload } from "../../util/discordV2.js";
 import {
   DropImageError,
   deleteStoredImage,
@@ -29,11 +30,11 @@ import {
 import {
   MAX_MODAL_FIELD_ID,
   buildChangeMaxModal,
+  buildDropManageDeniedPayload,
   buildModListPayload,
   buildSignupCsv,
   csvFilename,
   dropAutocompleteChoices,
-  formatDropManageDenied,
   formatMaxChangeReply,
   formatPickupReply,
   formatRemoveReply,
@@ -153,6 +154,30 @@ async function deferPrivately(interaction) {
   }
 }
 
+const DROP_ERROR_HINTS = new Map([
+  [
+    "Multiple open drops in this channel. Pass the drop option to choose one.",
+    {
+      message: "Multiple open drops in this channel.",
+      hint: "Pass the drop option to choose one.",
+    },
+  ],
+  [
+    "Multiple drops match that name. Pass the drop id.",
+    {
+      message: "Multiple drops match that name.",
+      hint: "Pass the drop id.",
+    },
+  ],
+  [
+    "No drop found in this channel. Create one with /drop create or pass the drop option.",
+    {
+      message: "No drop found in this channel.",
+      hint: "Create one with /drop create or pass the drop option.",
+    },
+  ],
+]);
+
 function dropCommandErrorMessage(error, action) {
   if (error instanceof SignupNotFoundError) {
     return "That person is not on this drop.";
@@ -168,6 +193,18 @@ function dropCommandErrorMessage(error, action) {
     return error.message;
   }
   return null;
+}
+
+function buildDropCommandErrorPayload(error, action) {
+  const raw = dropCommandErrorMessage(error, action);
+  if (!raw) return null;
+  const parts = DROP_ERROR_HINTS.get(raw);
+  return buildNoticeV2Payload({
+    title: "Drop error",
+    message: parts ? parts.message : raw,
+    hint: parts ? parts.hint : null,
+    accentColor: ERROR_ACCENT_COLOR,
+  });
 }
 
 function dropPostLink(guildId, channelId, messageId) {
@@ -545,9 +582,9 @@ class Drop extends SlashCommand {
       );
       return drop;
     } catch (error) {
-      const message = dropCommandErrorMessage(error);
-      if (message) {
-        await replyPrivately(interaction, message);
+      const errorPayload = buildDropCommandErrorPayload(error);
+      if (errorPayload) {
+        await replyPrivately(interaction, null, errorPayload);
         return;
       }
       throw error;
@@ -586,7 +623,7 @@ class Drop extends SlashCommand {
     if (hasDropManagePermission(interaction, settings)) {
       return false;
     }
-    await replyPrivately(interaction, formatDropManageDenied(settings?.modRole));
+    await replyPrivately(interaction, null, buildDropManageDeniedPayload(settings?.modRole));
     return true;
   }
 
@@ -693,9 +730,9 @@ class Drop extends SlashCommand {
       const pingRole = interaction.options?.getRole?.("ping") ?? null;
       return await this.applyMaxChange(interaction, drop, value, { announce, pingRole });
     } catch (error) {
-      const message = dropCommandErrorMessage(error);
-      if (message) {
-        await replyPrivately(interaction, message);
+      const errorPayload = buildDropCommandErrorPayload(error);
+      if (errorPayload) {
+        await replyPrivately(interaction, null, errorPayload);
         return;
       }
       throw error;
@@ -743,9 +780,9 @@ class Drop extends SlashCommand {
       );
       return result;
     } catch (error) {
-      const message = dropCommandErrorMessage(error, action);
-      if (message) {
-        await replyPrivately(interaction, message);
+      const errorPayload = buildDropCommandErrorPayload(error, action);
+      if (errorPayload) {
+        await replyPrivately(interaction, null, errorPayload);
         return;
       }
       throw error;
@@ -782,9 +819,9 @@ class Drop extends SlashCommand {
       await replyPrivately(interaction, null, payload);
       return drop;
     } catch (error) {
-      const message = dropCommandErrorMessage(error);
-      if (message) {
-        await replyPrivately(interaction, message);
+      const errorPayload = buildDropCommandErrorPayload(error);
+      if (errorPayload) {
+        await replyPrivately(interaction, null, errorPayload);
         return;
       }
       throw error;
@@ -816,9 +853,9 @@ class Drop extends SlashCommand {
       await this.updatePostedDrop(interaction, result.drop);
       return result;
     } catch (error) {
-      const message = dropCommandErrorMessage(error);
-      if (message) {
-        await replyPrivately(interaction, message);
+      const errorPayload = buildDropCommandErrorPayload(error);
+      if (errorPayload) {
+        await replyPrivately(interaction, null, errorPayload);
         return;
       }
       throw error;
@@ -846,9 +883,9 @@ class Drop extends SlashCommand {
       await replyPrivately(interaction, formatPickupReply(result.signup));
       return result;
     } catch (error) {
-      const message = dropCommandErrorMessage(error);
-      if (message) {
-        await replyPrivately(interaction, message);
+      const errorPayload = buildDropCommandErrorPayload(error);
+      if (errorPayload) {
+        await replyPrivately(interaction, null, errorPayload);
         return;
       }
       throw error;
@@ -868,9 +905,9 @@ class Drop extends SlashCommand {
       await replyPrivately(interaction, `CSV for ${drop.bottleName}.`, { files: [file] });
       return drop;
     } catch (error) {
-      const message = dropCommandErrorMessage(error);
-      if (message) {
-        await replyPrivately(interaction, message);
+      const errorPayload = buildDropCommandErrorPayload(error);
+      if (errorPayload) {
+        await replyPrivately(interaction, null, errorPayload);
         return;
       }
       throw error;
@@ -942,9 +979,9 @@ class Drop extends SlashCommand {
       await replyPrivately(interaction, formatPickupReply(result.signup), payload);
       return result;
     } catch (error) {
-      const message = dropCommandErrorMessage(error);
-      if (message) {
-        await replyPrivately(interaction, message);
+      const errorPayload = buildDropCommandErrorPayload(error);
+      if (errorPayload) {
+        await replyPrivately(interaction, null, errorPayload);
         return;
       }
       throw error;
@@ -1845,9 +1882,9 @@ class Drop extends SlashCommand {
         pingRole: null,
       });
     } catch (error) {
-      const message = dropCommandErrorMessage(error);
-      if (message) {
-        await replyPrivately(interaction, message);
+      const errorPayload = buildDropCommandErrorPayload(error);
+      if (errorPayload) {
+        await replyPrivately(interaction, null, errorPayload);
         return;
       }
       throw error;

@@ -12,6 +12,11 @@ import {
 } from "../src/handlers/interactionRouter.js";
 import { buildLevelCache, permlevel } from "../src/util/permissions.js";
 import { DEFAULT_SETTINGS } from "../src/util/settings.js";
+import {
+  dropPostText,
+  isEphemeralPayload,
+  isValidDropV2Payload,
+} from "./helpers/dropV2.js";
 
 function silentLogger() {
   const timing = [];
@@ -252,15 +257,14 @@ describe("interaction router", () => {
 
     expect(result.handled).toBe(true);
     expect(result.error.message).toBe("boom");
-    expect(replies).toEqual([
-      {
-        content: COMMAND_ERROR,
-        flags: MessageFlags.Ephemeral,
-      },
-    ]);
+    expect(replies).toHaveLength(1);
+    expect(isValidDropV2Payload(replies[0])).toBe(true);
+    expect(isEphemeralPayload(replies[0])).toBe(true);
+    expect(dropPostText(replies[0])).toContain(COMMAND_ERROR);
+    expect(dropPostText(replies[0])).not.toContain("boom");
   });
 
-  test("uses editReply when a button error happens after defer", async () => {
+  test("uses editReply with a V2 payload when a button error happens after defer", async () => {
     const edits = [];
     const client = clientWithCommands({
       ping: {
@@ -282,10 +286,164 @@ describe("interaction router", () => {
       })
     );
 
-    expect(edits).toEqual([{ content: BUTTON_ERROR }]);
+    expect(edits).toHaveLength(1);
+    expect(isValidDropV2Payload(edits[0])).toBe(true);
+    expect(isEphemeralPayload(edits[0])).toBe(false);
+    expect(dropPostText(edits[0])).toContain(BUTTON_ERROR);
+    expect(dropPostText(edits[0])).not.toContain("click failed");
   });
 
-  test("uses the matching ephemeral error copy for selects and modals", async () => {
+  test("replaces an existing V2 response with a valid V2 error payload when a handler throws after reply", async () => {
+    const replies = [];
+    const edits = [];
+    const client = clientWithCommands({
+      ping: {
+        async execute(interaction) {
+          interaction.replied = true;
+          replies.push({ flags: MessageFlags.IsComponentsV2, components: [] });
+          throw new Error("post-reply secret stack");
+        },
+      },
+    });
+
+    await routeInteraction(
+      client,
+      baseInteraction({
+        isCommand: () => true,
+        commandName: "ping",
+        editReply: async (payload) => {
+          edits.push(payload);
+        },
+      })
+    );
+
+    expect(replies).toHaveLength(1);
+    expect(edits).toHaveLength(1);
+    expect(isValidDropV2Payload(edits[0])).toBe(true);
+    expect(isEphemeralPayload(edits[0])).toBe(false);
+    expect(edits[0].attachments).toEqual([]);
+    expect(dropPostText(edits[0])).toContain(COMMAND_ERROR);
+    expect(dropPostText(edits[0])).not.toContain("post-reply secret stack");
+  });
+
+  test("falls back to an ephemeral V2 followUp if editReply fails on a deferred interaction", async () => {
+    const followUps = [];
+    const client = clientWithCommands({
+      ping: {
+        async button() {
+          throw new Error("after defer failure");
+        },
+      },
+    });
+
+    await routeInteraction(
+      client,
+      baseInteraction({
+        isButton: () => true,
+        customId: "ping:again",
+        deferred: true,
+        replied: false,
+        editReply: async () => {
+          throw new Error("deferred editReply failed");
+        },
+        followUp: async (payload) => {
+          followUps.push(payload);
+        },
+      })
+    );
+
+    expect(followUps).toHaveLength(1);
+    expect(isValidDropV2Payload(followUps[0])).toBe(true);
+    expect(isEphemeralPayload(followUps[0])).toBe(true);
+    expect(dropPostText(followUps[0])).toContain(BUTTON_ERROR);
+    expect(dropPostText(followUps[0])).not.toContain("after defer failure");
+  });
+
+  test("falls back to an ephemeral V2 followUp if editReply fails on an already-replied interaction", async () => {
+    const followUps = [];
+    const client = clientWithCommands({
+      ping: {
+        async button(interaction) {
+          interaction.replied = true;
+          throw new Error("after legacy reply");
+        },
+      },
+    });
+
+    await routeInteraction(
+      client,
+      baseInteraction({
+        isButton: () => true,
+        customId: "ping:again",
+        editReply: async () => {
+          throw new Error("cannot convert legacy message");
+        },
+        followUp: async (payload) => {
+          followUps.push(payload);
+        },
+      })
+    );
+
+    expect(followUps).toHaveLength(1);
+    expect(isValidDropV2Payload(followUps[0])).toBe(true);
+    expect(isEphemeralPayload(followUps[0])).toBe(true);
+    expect(dropPostText(followUps[0])).toContain(BUTTON_ERROR);
+    expect(dropPostText(followUps[0])).not.toContain("after legacy reply");
+  });
+
+  test("keeps autocomplete errors and permission denials silent", async () => {
+    const deniedResponses = [];
+    const deniedReplies = [];
+    const permClient = permissionClient({
+      lock: {
+        conf: { permLevel: "Moderator" },
+        async autocomplete() {},
+      },
+    });
+
+    const denied = await routeInteraction(
+      permClient,
+      baseInteraction({
+        isAutocomplete: () => true,
+        commandName: "lock",
+        guild: guildWithRoles(),
+        member: memberWithRoles(),
+        respond: async (choices) => deniedResponses.push(choices),
+        reply: async (payload) => deniedReplies.push(payload),
+      })
+    );
+
+    expect(denied.denied).toBe(true);
+    expect(deniedResponses).toEqual([[]]);
+    expect(deniedReplies).toEqual([]);
+
+    const errorResponses = [];
+    const errorReplies = [];
+    const errClient = clientWithCommands({
+      ping: {
+        async autocomplete() {
+          throw new Error("db internals leaked");
+        },
+      },
+    });
+
+    const errored = await routeInteraction(
+      errClient,
+      baseInteraction({
+        isAutocomplete: () => true,
+        commandName: "ping",
+        responded: false,
+        respond: async (choices) => errorResponses.push(choices),
+        reply: async (payload) => errorReplies.push(payload),
+      })
+    );
+
+    expect(errored.handled).toBe(true);
+    expect(errorResponses).toEqual([[]]);
+    expect(errorReplies).toEqual([]);
+  });
+
+  test("uses the matching ephemeral V2 error copy for selects and modals", async () => {
     const replies = [];
     const client = clientWithCommands({
       ping: {
@@ -315,14 +473,15 @@ describe("interaction router", () => {
       })
     );
 
-    expect(replies[0]).toEqual({
-      content: SELECT_ERROR,
-      flags: MessageFlags.Ephemeral,
-    });
-    expect(replies[1]).toEqual({
-      content: MODAL_ERROR,
-      flags: MessageFlags.Ephemeral,
-    });
+    expect(isValidDropV2Payload(replies[0])).toBe(true);
+    expect(isEphemeralPayload(replies[0])).toBe(true);
+    expect(dropPostText(replies[0])).toContain(SELECT_ERROR);
+    expect(dropPostText(replies[0])).not.toContain("select failed");
+
+    expect(isValidDropV2Payload(replies[1])).toBe(true);
+    expect(isEphemeralPayload(replies[1])).toBe(true);
+    expect(dropPostText(replies[1])).toContain(MODAL_ERROR);
+    expect(dropPostText(replies[1])).not.toContain("modal failed");
   });
 
   test("denies a non-mod running a Moderator command", async () => {
@@ -351,8 +510,9 @@ describe("interaction router", () => {
 
     expect(result.denied).toBe(true);
     expect(executed).toEqual([]);
-    expect(replies[0].content).toContain("permission");
-    expect(replies[0].flags).toBe(MessageFlags.Ephemeral);
+    expect(isValidDropV2Payload(replies[0])).toBe(true);
+    expect(isEphemeralPayload(replies[0])).toBe(true);
+    expect(dropPostText(replies[0])).toContain("permission");
   });
 
   test("allows a mod to run a Moderator command", async () => {
@@ -498,7 +658,9 @@ describe("interaction router", () => {
 
     expect(result.denied).toBe(true);
     expect(executed).toEqual([]);
-    expect(replies[0].content).toContain("permission");
+    expect(isValidDropV2Payload(replies[0])).toBe(true);
+    expect(isEphemeralPayload(replies[0])).toBe(true);
+    expect(dropPostText(replies[0])).toContain("permission");
   });
 
   test("QA unlock does not skip Moderator checks", async () => {
@@ -528,7 +690,9 @@ describe("interaction router", () => {
 
     expect(result.denied).toBe(true);
     expect(executed).toEqual([]);
-    expect(replies[0].content).toContain("permission");
+    expect(isValidDropV2Payload(replies[0])).toBe(true);
+    expect(isEphemeralPayload(replies[0])).toBe(true);
+    expect(dropPostText(replies[0])).toContain("permission");
   });
 
   test("allows a mod whose roles arrived as a snowflake array", async () => {

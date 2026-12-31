@@ -14,12 +14,15 @@ import {
   TextDisplayBuilder,
 } from "discord.js";
 import {
+  ERROR_ACCENT_COLOR,
   MAX_COLLAPSIBLE_DESCRIPTION,
   MAX_COLLAPSIBLE_LABEL,
   MAX_MESSAGE_FILES,
   MAX_V2_COMPONENTS,
   MAX_V2_TEXT_CHARS,
+  PERMISSION_ACCENT_COLOR,
   allocateTextBudgets,
+  buildNoticeV2Payload,
   countV2Components,
   countV2TextDisplayChars,
   extractV2Text,
@@ -29,6 +32,7 @@ import {
   truncateLines,
   truncateText,
 } from "../src/util/discordV2.js";
+import { isEphemeralPayload, isValidDropV2Payload } from "./helpers/dropV2.js";
 
 describe("discordV2 constants", () => {
   test("exports Discord Components V2 limits", () => {
@@ -214,5 +218,47 @@ describe("isHttpUrl", () => {
     expect(isHttpUrl("ftp://example.com/file")).toBe(false);
     expect(isHttpUrl("   ")).toBe(false);
     expect(isHttpUrl(null)).toBe(false);
+  });
+});
+
+describe("buildNoticeV2Payload", () => {
+  test("builds a compact V2 container with optional title and hint", () => {
+    const payload = buildNoticeV2Payload({
+      title: "Permission required",
+      message: "You cannot run this command.",
+      hint: "Ask an admin for help.",
+      accentColor: PERMISSION_ACCENT_COLOR,
+      ephemeral: true,
+    });
+
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    expect(isEphemeralPayload(payload)).toBe(true);
+    expect(toPlainComponent(payload.components[0]).accent_color).toBe(PERMISSION_ACCENT_COLOR);
+    expect(extractV2Text(payload.components)).toEqual([
+      "### Permission required",
+      "You cannot run this command.",
+      "-# Ask an admin for help.",
+    ]);
+  });
+
+  test("omits Ephemeral flag for edit payloads and enforces V2 text and component limits", () => {
+    const payload = buildNoticeV2Payload({
+      title: "Something went wrong",
+      message: "x".repeat(MAX_V2_TEXT_CHARS + 500),
+      hint: "Try again later.",
+      accentColor: ERROR_ACCENT_COLOR,
+      ephemeral: false,
+    });
+
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    expect(isEphemeralPayload(payload)).toBe(false);
+    expect(countV2TextDisplayChars(payload.components)).toBeLessThanOrEqual(MAX_V2_TEXT_CHARS);
+    expect(countV2Components(payload.components)).toBeLessThanOrEqual(MAX_V2_COMPONENTS);
+  });
+
+  test("falls back cleanly when all text inputs are empty", () => {
+    const payload = buildNoticeV2Payload({ title: "", message: "   ", hint: null });
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    expect(extractV2Text(payload.components)).toEqual(["Something went wrong."]);
   });
 });

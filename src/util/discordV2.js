@@ -1,10 +1,17 @@
-import { ComponentType, MessageFlags } from "discord.js";
+import {
+  ComponentType,
+  ContainerBuilder,
+  MessageFlags,
+  TextDisplayBuilder,
+} from "discord.js";
 
 const MAX_V2_TEXT_CHARS = 4000;
 const MAX_V2_COMPONENTS = 40;
 const MAX_MESSAGE_FILES = 10;
 const MAX_COLLAPSIBLE_LABEL = 100;
 const MAX_COLLAPSIBLE_DESCRIPTION = 100;
+const ERROR_ACCENT_COLOR = 0xed4245;
+const PERMISSION_ACCENT_COLOR = 0xe67e22;
 
 function truncateText(text, maxLength) {
   const str = String(text ?? "");
@@ -238,12 +245,58 @@ function isHttpUrl(rawUrl) {
   }
 }
 
+function buildNoticeV2Payload({
+  title = null,
+  message = "",
+  hint = null,
+  accentColor = ERROR_ACCENT_COLOR,
+  ephemeral = false,
+} = {}) {
+  const trimmedTitle = typeof title === "string" ? title.trim() : "";
+  const headerText = trimmedTitle ? `### ${truncateText(trimmedTitle, 256)}` : null;
+
+  const trimmedHint = typeof hint === "string" ? hint.trim() : "";
+  const hintText = trimmedHint ? `-# ${truncateText(trimmedHint, 256)}` : null;
+
+  const trimmedMessage = typeof message === "string" ? message.trim() : "";
+  const reservedChars =
+    (headerText ? headerText.length : 0) + (hintText ? hintText.length : 0);
+  const bodyBudget = Math.max(0, MAX_V2_TEXT_CHARS - reservedChars);
+  const bodyText = truncateText(trimmedMessage, bodyBudget);
+
+  const container = new ContainerBuilder().setAccentColor(accentColor);
+  if (headerText) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText));
+  }
+  if (bodyText) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(bodyText));
+  }
+  if (hintText) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(hintText));
+  }
+  if (!headerText && !bodyText && !hintText) {
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent("Something went wrong.")
+    );
+  }
+
+  return {
+    flags: ephemeral
+      ? MessageFlags.Ephemeral | MessageFlags.IsComponentsV2
+      : MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
 export {
   MAX_V2_TEXT_CHARS,
   MAX_V2_COMPONENTS,
   MAX_MESSAGE_FILES,
   MAX_COLLAPSIBLE_LABEL,
   MAX_COLLAPSIBLE_DESCRIPTION,
+  ERROR_ACCENT_COLOR,
+  PERMISSION_ACCENT_COLOR,
   truncateText,
   truncateLines,
   allocateTextBudgets,
@@ -254,4 +307,5 @@ export {
   extractV2Text,
   hasComponentsV2Flag,
   isHttpUrl,
+  buildNoticeV2Payload,
 };
