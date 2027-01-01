@@ -427,7 +427,8 @@ describe("display formatting for quantities", () => {
       { id: "d1", bottleName: "Weller", bottleLimit: 3, maxPerPerson: 3, status: "open" },
       signups
     );
-    expect(modPayload.embeds[0].toJSON().description).toContain("×1 of 3");
+    expect(isValidDropV2Payload(modPayload)).toBe(true);
+    expect(dropPostText(modPayload)).toContain("×1 of 3");
 
     const csv = buildSignupCsv(signups);
     expect(csv).toContain("requested_qty,held_qty");

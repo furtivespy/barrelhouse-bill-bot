@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MessageFlags, PermissionsBitField } from "discord.js";
+import { ComponentType, MessageFlags, PermissionsBitField } from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
 import DropStore from "../src/db/drops.js";
 import {
@@ -18,13 +18,22 @@ import {
   formatPickupReply,
   formatRemoveReply,
   hasDropManagePermission,
+  listPageButtonCustomId,
+  parseListPageButtonCustomId,
   parsePickupButtonCustomId,
   pickupButtonCustomId,
   resolveModDrop,
   rosterSections,
 } from "../src/util/dropMod.js";
+import { walkV2Components } from "../src/util/discordV2.js";
 import { inButtonCustomId } from "../src/util/dropPost.js";
-import { dropPostText, isEphemeralPayload, isValidDropV2Payload } from "./helpers/dropV2.js";
+import {
+  dropPostButtons,
+  dropPostFooter,
+  dropPostText,
+  isEphemeralPayload,
+  isValidDropV2Payload,
+} from "./helpers/dropV2.js";
 
 function silentLogger() {
   return {
@@ -314,7 +323,7 @@ describe("mod list formatting and CSV", () => {
     expect(csvFilename({ bottleName: "EH Taylor / Small Batch" })).toBe("eh-taylor-small-batch.csv");
   });
 
-  test("builds list pickup buttons and parses their custom ids", () => {
+  test("builds V2 list with SectionBuilder pickup buttons and parses custom ids", () => {
     const payload = buildModListPayload(
       { id: "drop-1", bottleName: "Weller", bottleLimit: 2, status: "open" },
       [
@@ -323,18 +332,151 @@ describe("mod list formatting and CSV", () => {
         { userId: "user-3", status: "waitlist", pickupStatus: "pending" },
       ]
     );
-    expect(payload.embeds[0].toJSON().title).toBe("Weller");
-    expect(payload.components).toHaveLength(2);
-    const first = payload.components[0].toJSON().components;
-    expect(first[0].label).toBe("Picked up #1");
-    expect(first[0].custom_id).toBe(pickupButtonCustomId("drop-1", "user-1", "picked_up"));
-    expect(first[1].label).toBe("No-show #1");
-    expect(parsePickupButtonCustomId(first[0].custom_id)).toEqual({
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    expect(dropPostText(payload)).toContain("## Weller");
+    expect(dropPostText(payload)).toContain("1. <@user-1> — pending");
+    expect(dropPostText(payload)).toContain("2. <@user-2> — pending");
+    expect(dropPostText(payload)).toContain("1. <@user-3>");
+
+    const sections = [];
+    walkV2Components(payload.components, (comp) => {
+      if (comp.type === ComponentType.Section) sections.push(comp);
+    });
+    expect(sections).toHaveLength(2);
+    expect(sections[0].accessory.label).toBe("Picked up #1");
+    expect(sections[0].accessory.custom_id).toBe(
+      pickupButtonCustomId("drop-1", "user-1", "picked_up")
+    );
+
+    const buttons = dropPostButtons(payload);
+    expect(buttons.map((b) => b.label)).toEqual([
+      "Picked up #1",
+      "Picked up #2",
+      "No-show #1",
+      "No-show #2",
+    ]);
+    expect(parsePickupButtonCustomId(sections[0].accessory.custom_id)).toEqual({
       dropId: "drop-1",
       userId: "user-1",
       pickupStatus: "picked_up",
     });
+    expect(
+      parsePickupButtonCustomId(pickupButtonCustomId("drop-1", "user-1", "no_show", 2))
+    ).toEqual({
+      dropId: "drop-1",
+      userId: "user-1",
+      pickupStatus: "no_show",
+      page: 2,
+    });
     expect(parsePickupButtonCustomId("drop:in:drop-1")).toBeNull();
+    expect(parseListPageButtonCustomId(listPageButtonCustomId("drop-1", "next", 2))).toEqual({
+      dropId: "drop-1",
+      direction: "next",
+      page: 2,
+    });
+    expect(parseListPageButtonCustomId("drop:list-page:drop-1:sideways:2")).toBeNull();
+    expect(parseListPageButtonCustomId("drop:list-page:drop-1:next:0")).toBeNull();
+  });
+
+  test("paginates large drops within V2 limits, collapses long waitlists, and hides Change max when closed", () => {
+    const signups = [];
+    for (let i = 1; i <= 12; i += 1) {
+      signups.push({
+        userId: `alloc-${i}`,
+        status: "allocated",
+        requestedQty: 3,
+        heldQty: i === 2 ? 1 : 2,
+        pickupStatus: i === 1 ? "picked_up" : i === 3 ? "no_show" : "pending",
+      });
+    }
+    for (let i = 1; i <= 8; i += 1) {
+      signups.push({
+        userId: `wait-${i}`,
+        status: "waitlist",
+        requestedQty: 2,
+        heldQty: 0,
+        pickupStatus: "pending",
+      });
+    }
+
+    const lastMaxChange = {
+      kind: "max_change",
+      actorId: "mod-1",
+      at: "2026-10-24T23:42:00.000Z",
+      before: { maxPerPerson: 2 },
+      after: { maxPerPerson: 3 },
+    };
+    const drop = {
+      id: "drop-big",
+      bottleName: "George T. Stagg",
+      bottleLimit: 24,
+      maxPerPerson: 3,
+      status: "open",
+    };
+
+    const page1 = buildModListPayload(drop, signups, { lastMaxChange, page: 1 });
+    expect(isValidDropV2Payload(page1)).toBe(true);
+    const p1Text = dropPostText(page1);
+    expect(p1Text).toContain("## George T. Stagg");
+    expect(p1Text).toContain("2. <@alloc-2> ×1 of 3 — pending");
+    expect(p1Text).toContain("Page 1/3");
+    expect(p1Text).toContain("Max raised 2 → 3 by <@mod-1>");
+
+    const collapsibles = [];
+    walkV2Components(page1.components, (comp) => {
+      if (comp.type === ComponentType.Collapsible) collapsibles.push(comp);
+    });
+    expect(collapsibles).toHaveLength(1);
+    expect(collapsibles[0].items[0].label).toBe("Waitlist (8)");
+    expect(collapsibles[0].items[0].expanded).toBe(false);
+
+    const p1Buttons = dropPostButtons(page1);
+    expect(p1Buttons.find((b) => b.label === "Picked up #1")?.disabled).toBe(true);
+    expect(p1Buttons.find((b) => b.label === "No-show #1")?.disabled).toBe(false);
+    expect(p1Buttons.find((b) => b.label === "No-show #3")?.disabled).toBe(true);
+    expect(p1Buttons.find((b) => b.label === "Prev")?.disabled).toBe(true);
+    expect(p1Buttons.find((b) => b.label === "Next")?.disabled).toBe(false);
+    expect(p1Buttons.some((b) => b.label === "Change max")).toBe(true);
+
+    const page2 = buildModListPayload(drop, signups, { lastMaxChange, page: 2 });
+    expect(isValidDropV2Payload(page2)).toBe(true);
+    expect(dropPostText(page2)).toContain("6. <@alloc-6> ×2 of 3 — pending");
+    expect(dropPostText(page2)).toContain("10. <@alloc-10> ×2 of 3 — pending");
+    const p2Buttons = dropPostButtons(page2);
+    expect(p2Buttons.find((b) => b.label === "Prev")?.disabled).toBe(false);
+    expect(p2Buttons.find((b) => b.label === "Next")?.disabled).toBe(false);
+    expect(p2Buttons.find((b) => b.label === "Picked up #6")?.custom_id).toBe(
+      pickupButtonCustomId("drop-big", "alloc-6", "picked_up", 2)
+    );
+
+    const page3 = buildModListPayload(drop, signups, { lastMaxChange, page: 3 });
+    expect(isValidDropV2Payload(page3)).toBe(true);
+    expect(dropPostText(page3)).toContain("11. <@alloc-11>");
+    expect(dropPostText(page3)).toContain("12. <@alloc-12>");
+    const p3Buttons = dropPostButtons(page3);
+    expect(p3Buttons.find((b) => b.label === "Prev")?.disabled).toBe(false);
+    expect(p3Buttons.find((b) => b.label === "Next")?.disabled).toBe(true);
+
+    // Huge waitlist stays within V2 text and component limits without splitting mentions
+    const hugeSignups = [
+      ...signups.slice(0, 6),
+      ...Array.from({ length: 250 }, (_, i) => ({
+        userId: `100000000000000${String(i).padStart(4, "0")}`,
+        status: "waitlist",
+        requestedQty: 2,
+        heldQty: 0,
+        pickupStatus: "pending",
+      })),
+    ];
+    const hugePayload = buildModListPayload(drop, hugeSignups, { lastMaxChange, page: 1 });
+    expect(isValidDropV2Payload(hugePayload)).toBe(true);
+    expect(dropPostText(hugePayload)).toContain("… and");
+
+    // Canceled drop hides Change max
+    const canceledPayload = buildModListPayload({ ...drop, status: "canceled" }, signups);
+    expect(isValidDropV2Payload(canceledPayload)).toBe(true);
+    expect(dropPostFooter(canceledPayload)).toContain("Canceled");
+    expect(dropPostButtons(canceledPayload).some((b) => b.label === "Change max")).toBe(false);
   });
 
   test("resolves the channel drop and denies a drop from another guild", () => {
@@ -381,7 +523,7 @@ describe("/drop list, remove, pickup, export", () => {
     ).toEqual(["user", "status", "drop"]);
   });
 
-  test("lists allocated then waitlist as an ephemeral reply with pickup buttons", async () => {
+  test("lists allocated then waitlist as an ephemeral V2 container with pickup buttons", async () => {
     const store = memoryDrops();
     seedLimitedDrop(store);
     const command = new Drop(dropClient(store));
@@ -390,14 +532,20 @@ describe("/drop list, remove, pickup, export", () => {
     await command.execute(interaction);
 
     const payload = privatePayload(interaction);
-    expect(payload.flags).toBe(MessageFlags.Ephemeral);
-    const embed = payload.embeds[0].toJSON();
-    expect(embed.title).toBe("EH Taylor Small Batch");
-    expect(embed.description).toContain("1. <@user-1> — pending");
-    expect(embed.description).toContain("2. <@user-2> — pending");
-    expect(embed.description).toContain("1. <@user-3>");
-    expect(embed.description.indexOf("user-1")).toBeLessThan(embed.description.indexOf("user-3"));
-    expect(payload.components).toHaveLength(2);
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    expect(isEphemeralPayload(payload)).toBe(true);
+    const text = dropPostText(payload);
+    expect(text).toContain("## EH Taylor Small Batch");
+    expect(text).toContain("1. <@user-1> — pending");
+    expect(text).toContain("2. <@user-2> — pending");
+    expect(text).toContain("1. <@user-3>");
+    expect(text.indexOf("user-1")).toBeLessThan(text.indexOf("user-3"));
+    expect(dropPostButtons(payload).map((b) => b.label)).toEqual([
+      "Picked up #1",
+      "Picked up #2",
+      "No-show #1",
+      "No-show #2",
+    ]);
     store.close();
   });
 
@@ -626,7 +774,7 @@ describe("/drop list, remove, pickup, export", () => {
     store.close();
   });
 
-  test("pickup buttons on the list mark status and refresh the roster", async () => {
+  test("pickup buttons on the list mark status and refresh the V2 roster in place", async () => {
     const store = memoryDrops();
     seedLimitedDrop(store);
     const command = new Drop(dropClient(store));
@@ -637,26 +785,129 @@ describe("/drop list, remove, pickup, export", () => {
       ...modRoleContext(true),
       deferred: false,
       replied: false,
-      defers: [],
+      deferUpdates: 0,
       editReplies: [],
-      deferReply: async (payload) => {
-        interaction.defers.push(payload);
+      deferUpdate: async () => {
+        interaction.deferUpdates += 1;
         interaction.deferred = true;
       },
       editReply: async (payload) => {
         interaction.editReplies.push(payload);
       },
       update: async () => {
-        throw new Error("should not update after defer");
+        throw new Error("should use deferUpdate + editReply when deferUpdate is available");
       },
     };
 
     await command.button(interaction);
 
     expect(store.getSignup("drop-1", "user-2").pickupStatus).toBe("picked_up");
-    expect(interaction.defers[0]).toEqual({ flags: MessageFlags.Ephemeral });
-    expect(interaction.editReplies[0].content).toBe("Marked <@user-2> as picked up.");
-    expect(interaction.editReplies[0].embeds[0].toJSON().description).toContain("<@user-2> — picked up");
+    expect(interaction.deferUpdates).toBe(1);
+    expect(interaction.editReplies).toHaveLength(1);
+    const updated = interaction.editReplies[0];
+    expect(isValidDropV2Payload(updated)).toBe(true);
+    expect(dropPostText(updated)).toContain("Marked <@user-2> as picked up.");
+    expect(dropPostText(updated)).toContain("<@user-2> — picked up");
+    expect(dropPostButtons(updated).find((b) => b.label === "Picked up #2")?.disabled).toBe(true);
+    expect(dropPostButtons(updated).find((b) => b.label === "No-show #2")?.disabled).toBe(false);
+    store.close();
+  });
+
+  test("pagination buttons refresh in place, preserve page on pickup, and recheck modRole", async () => {
+    const store = memoryDrops();
+    const drop = store.createDrop(
+      sampleDrop({ id: "drop-page", bottleLimit: 10, maxPerPerson: 2 })
+    );
+    for (let i = 1; i <= 7; i += 1) {
+      store.joinSignup(drop.id, `u-${i}`, {
+        quantity: 1,
+        joinedAt: `2026-10-24T12:00:0${i}.000Z`,
+      });
+    }
+    const command = new Drop(dropClient(store));
+
+    // Page 2 via Next button
+    const nextInteraction = {
+      customId: listPageButtonCustomId(drop.id, "next", 2),
+      guildId: "guild-1",
+      user: { id: "mod-1" },
+      ...modRoleContext(true),
+      deferred: false,
+      replied: false,
+      deferUpdates: 0,
+      editReplies: [],
+      deferUpdate: async () => {
+        nextInteraction.deferUpdates += 1;
+        nextInteraction.deferred = true;
+      },
+      editReply: async (payload) => {
+        nextInteraction.editReplies.push(payload);
+      },
+    };
+    await command.button(nextInteraction);
+    expect(nextInteraction.deferUpdates).toBe(1);
+    const page2Payload = nextInteraction.editReplies[0];
+    expect(isValidDropV2Payload(page2Payload)).toBe(true);
+    expect(dropPostText(page2Payload)).toContain("6. <@u-6> ×1 — pending");
+    expect(dropPostText(page2Payload)).toContain("7. <@u-7> ×1 — pending");
+    expect(dropPostButtons(page2Payload).find((b) => b.label === "Prev")?.disabled).toBe(false);
+    expect(dropPostButtons(page2Payload).find((b) => b.label === "Next")?.disabled).toBe(true);
+
+    // Clicking Picked up #6 stays on page 2
+    const pick6Id = dropPostButtons(page2Payload).find((b) => b.label === "Picked up #6").custom_id;
+    const pick6Interaction = {
+      customId: pick6Id,
+      guildId: "guild-1",
+      user: { id: "mod-1" },
+      ...modRoleContext(true),
+      deferred: false,
+      replied: false,
+      editReplies: [],
+      deferUpdate: async () => {
+        pick6Interaction.deferred = true;
+      },
+      editReply: async (payload) => {
+        pick6Interaction.editReplies.push(payload);
+      },
+    };
+    await command.button(pick6Interaction);
+    expect(store.getSignup(drop.id, "u-6").pickupStatus).toBe("picked_up");
+    expect(dropPostText(pick6Interaction.editReplies[0])).toContain("Page 2/2");
+    expect(dropPostText(pick6Interaction.editReplies[0])).toContain("6. <@u-6> ×1 — picked up");
+
+    // Non-mod is denied on page change
+    const deniedReplies = [];
+    await command.button({
+      customId: listPageButtonCustomId(drop.id, "prev", 1),
+      guildId: "guild-1",
+      user: { id: "user-9" },
+      ...modRoleContext(false),
+      memberPermissions: managePerms(true),
+      reply: async (payload) => deniedReplies.push(payload),
+    });
+    expect(isValidDropV2Payload(deniedReplies[0])).toBe(true);
+    expect(isEphemeralPayload(deniedReplies[0])).toBe(true);
+    expect(dropPostText(deniedReplies[0])).toContain(DROP_MANAGE_DENIED);
+
+    // Cross-guild page button is rejected
+    const wrongGuildFollowUps = [];
+    const wrongGuild = {
+      customId: listPageButtonCustomId(drop.id, "next", 2),
+      guildId: "guild-2",
+      user: { id: "mod-1" },
+      ...modRoleContext(true),
+      deferred: false,
+      replied: false,
+      deferUpdate: async () => {
+        wrongGuild.deferred = true;
+      },
+      followUp: async (payload) => wrongGuildFollowUps.push(payload),
+    };
+    await command.button(wrongGuild);
+    expect(isValidDropV2Payload(wrongGuildFollowUps[0])).toBe(true);
+    expect(isEphemeralPayload(wrongGuildFollowUps[0])).toBe(true);
+    expect(dropPostText(wrongGuildFollowUps[0])).toContain("That drop is not in this server.");
+
     store.close();
   });
 
@@ -673,24 +924,30 @@ describe("/drop list, remove, pickup, export", () => {
       replied: false,
       defers: [],
       editReplies: [],
-      deferReply: async (payload) => {
-        interaction.defers.push(payload);
+      followUps: [],
+      deferUpdate: async () => {
+        interaction.defers.push("deferUpdate");
         interaction.deferred = true;
       },
       editReply: async (payload) => {
         interaction.editReplies.push(payload);
       },
+      followUp: async (payload) => {
+        interaction.followUps.push(payload);
+      },
     };
 
     await command.button(interaction);
 
-    expect(interaction.defers[0]).toEqual({ flags: MessageFlags.Ephemeral });
-    expect(privatePayload(interaction).content).toBe("That drop is not in this server.");
+    expect(interaction.defers).toEqual(["deferUpdate"]);
+    expect(isValidDropV2Payload(interaction.followUps[0])).toBe(true);
+    expect(isEphemeralPayload(interaction.followUps[0])).toBe(true);
+    expect(dropPostText(interaction.followUps[0])).toContain("That drop is not in this server.");
     expect(store.getSignup("drop-1", "user-1").pickupStatus).toBe("pending");
     store.close();
   });
 
-  test("pickup command and buttons ack with deferReply before setPickupStatus", async () => {
+  test("pickup command and buttons ack before setPickupStatus", async () => {
     const store = memoryDrops();
     seedLimitedDrop(store);
     const command = new Drop(dropClient(store));
@@ -728,9 +985,9 @@ describe("/drop list, remove, pickup, export", () => {
       replied: false,
       defers: [],
       editReplies: [],
-      deferReply: async (payload) => {
-        buttonOrder.push("defer");
-        button.defers.push(payload);
+      deferUpdate: async () => {
+        buttonOrder.push("deferUpdate");
+        button.defers.push("deferUpdate");
         button.deferred = true;
       },
       editReply: async (payload) => {
@@ -738,8 +995,8 @@ describe("/drop list, remove, pickup, export", () => {
       },
     };
     await command.button(button);
-    expect(buttonOrder).toEqual(["defer", "set-after-ack"]);
-    expect(button.defers[0]).toEqual({ flags: MessageFlags.Ephemeral });
+    expect(buttonOrder).toEqual(["deferUpdate", "set-after-ack"]);
+    expect(button.defers).toEqual(["deferUpdate"]);
     expect(store.getSignup("drop-1", "user-2").pickupStatus).toBe("no_show");
     store.close();
   });

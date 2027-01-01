@@ -319,6 +319,10 @@ async function createSession(base = {}, sharedResults = []) {
         deferred += 1;
         return opts;
       },
+      async deferUpdate() {
+        interaction.deferred = true;
+        deferred += 1;
+      },
       async reply(payload) {
         interaction.replied = true;
         replies.push(summarizePayload("reply", payload));

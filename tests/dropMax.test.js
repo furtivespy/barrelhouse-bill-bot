@@ -30,9 +30,11 @@ import {
   qtyButtonCustomId,
 } from "../src/util/dropPost.js";
 import {
+  dropPostButtons,
   dropPostFooter,
   dropPostText,
   dropPostSelectMenus,
+  isEphemeralPayload,
   isValidDropV2Payload,
 } from "./helpers/dropV2.js";
 
@@ -586,7 +588,7 @@ describe("/drop max command", () => {
 });
 
 describe("/drop list Change max button, modal, and audit display", () => {
-  test("list shows last max change and Change max button within Discord's 5-row limit", async () => {
+  test("list shows last max change, pagination, and Change max button inside V2 container", async () => {
     const store = memoryDrops();
     const drop = store.createDrop(sampleDrop({ bottleLimit: 10, maxPerPerson: 1 }));
     for (let i = 1; i <= 6; i += 1) {
@@ -603,12 +605,15 @@ describe("/drop list Change max button, modal, and audit display", () => {
     await command.execute(listInteraction);
 
     const payload = privatePayload(listInteraction);
-    expect(payload.flags).toBe(MessageFlags.Ephemeral);
-    expect(payload.embeds[0].toJSON().description).toContain("Max raised 1 → 2 by <@mod-1> at <t:");
-    expect(payload.components).toHaveLength(5);
-    const lastRowButtons = payload.components[4].toJSON().components;
-    expect(lastRowButtons[0].label).toBe("Change max");
-    expect(lastRowButtons[0].custom_id).toBe(maxButtonCustomId(drop.id));
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    expect(isEphemeralPayload(payload)).toBe(true);
+    expect(dropPostText(payload)).toContain("Max raised 1 → 2 by <@mod-1> at <t:");
+    const buttons = dropPostButtons(payload);
+    const changeMaxButton = buttons.find((b) => b.label === "Change max");
+    expect(changeMaxButton).toBeDefined();
+    expect(changeMaxButton.custom_id).toBe(maxButtonCustomId(drop.id));
+    expect(buttons.find((b) => b.label === "Prev")?.disabled).toBe(true);
+    expect(buttons.find((b) => b.label === "Next")?.disabled).toBe(false);
 
     // Clicking Change max opens a label-based modal pre-filled with current max
     const btnInteraction = makeInteraction({ customId: maxButtonCustomId(drop.id) });
@@ -815,12 +820,9 @@ describe("Locking wording, leftovers, and auto-close audit", () => {
 
     // buildModListPayload hides Change max once locked
     const modList = buildModListPayload(store.getDrop(drop.id), store.listSignups(drop.id));
-    expect(modList.embeds[0].toJSON().footer.text).toBe("Locked");
-    expect(
-      modList.components
-        .flatMap((r) => r.toJSON().components)
-        .some((c) => c.label === "Change max")
-    ).toBe(false);
+    expect(isValidDropV2Payload(modList)).toBe(true);
+    expect(dropPostFooter(modList)).toBe("Locked");
+    expect(dropPostButtons(modList).some((c) => c.label === "Change max")).toBe(false);
 
     store.close();
   });
