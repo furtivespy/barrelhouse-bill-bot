@@ -42,6 +42,7 @@ import {
   isValidV2Message,
 } from "./helpers/dropV2.js";
 import {
+  buildEditDropPayload,
   buildResumePromptPayload,
   buildStepModal,
   buildWizardCanceledPayload,
@@ -804,16 +805,44 @@ describe("/drop edit", () => {
         createdBy: "mod-1",
       });
 
-      // /drop edit opens private edit view
+      // /drop edit opens private V2 edit container
       const editCmd = makeInteraction({ subcommand: "edit" });
       await command.execute(editCmd);
-      expect(lastReply(editCmd).embeds[0].toJSON().title).toBe("Weller Special Reserve");
-      expect(lastReply(editCmd).components[0].toJSON().components.map((b) => b.label)).toEqual([
+      const editReply = lastReply(editCmd);
+      expect(isValidDropV2Payload(editReply)).toBe(true);
+      expect(isEphemeralPayload(editReply)).toBe(true);
+      expect(dropPostText(editReply)).toContain("## Weller Special Reserve");
+      expect(dropPostMediaUrls(editReply)).toEqual([`attachment://${saved.imageName}`]);
+      expect(dropPostButtons(editReply).map((b) => b.label)).toEqual([
         "Edit Basics",
         "Edit Picture",
         "Edit Pickup",
         "Edit Counts",
       ]);
+
+      // Clicking each edit button opens the corresponding prefilled modal
+      for (const step of ["basics", "picture", "pickup", "counts"]) {
+        const btnInt = makeInteraction({ customId: editOpenStepCustomId(step, drop.id) });
+        await command.button(btnInt);
+        expect(btnInt.modals).toHaveLength(1);
+        expect(btnInt.modals[0].toJSON().custom_id).toBe(editModalCustomId(step, drop.id));
+      }
+
+      // Non-mod is denied /drop edit and edit buttons
+      const nonModEdit = makeInteraction({ subcommand: "edit", userId: "u1", mod: false });
+      await command.execute(nonModEdit);
+      expect(isValidDropV2Payload(lastReply(nonModEdit))).toBe(true);
+      expect(isEphemeralPayload(lastReply(nonModEdit))).toBe(true);
+      expect(dropPostText(lastReply(nonModEdit))).toContain("Moderator");
+
+      const nonModBtn = makeInteraction({
+        customId: editOpenStepCustomId("basics", drop.id),
+        userId: "u1",
+        mod: false,
+      });
+      await command.button(nonModBtn);
+      expect(isValidDropV2Payload(lastReply(nonModBtn))).toBe(true);
+      expect(nonModBtn.modals).toHaveLength(0);
 
       // Before any sign-ups, maxPerPerson CAN be changed
       const countsBefore = makeInteraction({
@@ -824,6 +853,11 @@ describe("/drop edit", () => {
       await command.modal(countsBefore);
       expect(store.getDrop(drop.id).maxPerPerson).toBe(3);
       expect(store.getDrop(drop.id).bottleLimit).toBe(4);
+      const countsBeforeReply = lastReply(countsBefore);
+      expect(isValidDropV2Payload(countsBeforeReply)).toBe(true);
+      expect(toPlainComponent(dropPostContainer(countsBeforeReply).components[0]).content).toBe(
+        "Drop updated."
+      );
       // Non-picture edit updates V2 post in place and keeps existing attachment reference without re-uploading
       expect(isValidDropV2Payload(channelEdits.at(-1).payload)).toBe(true);
       expect(dropPostMediaUrls(channelEdits.at(-1).payload)).toEqual([
@@ -836,26 +870,32 @@ describe("/drop edit", () => {
       store.joinSignup(drop.id, "u1", { quantity: 3 });
       store.joinSignup(drop.id, "u2", { quantity: 3 });
 
-      // Lowering total below 4 held is refused with count
+      // Lowering total below 4 held is refused with count at the top of the V2 container
       const lowerTooFar = makeInteraction({
         customId: editModalCustomId("counts", drop.id),
         fields: { bottle_limit: "3", max_per_person: "3" },
         channelEdits,
       });
       await command.modal(lowerTooFar);
-      expect(lastReply(lowerTooFar).content).toContain("4 bottles are currently held");
+      const lowerTooFarReply = lastReply(lowerTooFar);
+      expect(isValidDropV2Payload(lowerTooFarReply)).toBe(true);
+      expect(
+        toPlainComponent(dropPostContainer(lowerTooFarReply).components[0]).content
+      ).toContain("4 bottles are currently held");
       expect(store.getDrop(drop.id).bottleLimit).toBe(4);
 
-      // Changing maxPerPerson after someone signed up is refused
+      // Changing maxPerPerson after someone signed up is refused at the top of the V2 container
       const changeMaxAfter = makeInteraction({
         customId: editModalCustomId("counts", drop.id),
         fields: { bottle_limit: "4", max_per_person: "2" },
         channelEdits,
       });
       await command.modal(changeMaxAfter);
-      expect(lastReply(changeMaxAfter).content).toContain(
-        "Max per person can only be changed before anyone has signed up"
-      );
+      const changeMaxAfterReply = lastReply(changeMaxAfter);
+      expect(isValidDropV2Payload(changeMaxAfterReply)).toBe(true);
+      expect(
+        toPlainComponent(dropPostContainer(changeMaxAfterReply).components[0]).content
+      ).toContain("Max per person can only be changed before anyone has signed up");
 
       // Raising total from 4 to 6 redistributes the 2 free bottles to u2
       const raiseTotal = makeInteraction({
@@ -866,6 +906,7 @@ describe("/drop edit", () => {
       await command.modal(raiseTotal);
       expect(store.getDrop(drop.id).bottleLimit).toBe(6);
       expect(store.getSignup(drop.id, "u2").heldQty).toBe(3);
+      expect(isValidDropV2Payload(lastReply(raiseTotal))).toBe(true);
 
       // Picture edit replaces image on post and deletes old file
       const oldImgAbs = resolveStoredImagePath(dataDir, saved.imagePath);
@@ -886,6 +927,11 @@ describe("/drop edit", () => {
       expect(dropPostMediaUrls(channelEdits.at(-1).payload)).toEqual([
         `attachment://${afterPicDrop.imageName}`,
       ]);
+      const editPicReply = lastReply(editPic);
+      expect(isValidDropV2Payload(editPicReply)).toBe(true);
+      expect(dropPostMediaUrls(editPicReply)).toEqual([
+        `attachment://${afterPicDrop.imageName}`,
+      ]);
 
       // Audit events recorded
       const modEditEvents = store
@@ -893,7 +939,7 @@ describe("/drop edit", () => {
         .filter((e) => e.kind === "mod_edit");
       expect(modEditEvents.length).toBeGreaterThanOrEqual(3);
 
-      // Closed (locked) drop cannot be edited
+      // Closed (locked) and canceled drops cannot be edited
       store.setDropStatus(drop.id, "closed");
       const editClosed = makeInteraction({ subcommand: "edit" });
       await command.execute(editClosed);
@@ -902,6 +948,24 @@ describe("/drop edit", () => {
       const editClosedBtn = makeInteraction({ customId: editOpenStepCustomId("basics", drop.id) });
       await command.button(editClosedBtn);
       expect(lastReply(editClosedBtn).content).toBe("Locked or canceled drops cannot be edited.");
+
+      const canceledDrop = store.createDrop({
+        id: "drop-canceled-edit",
+        guildId: "guild-1",
+        channelId: "ch-1",
+        messageId: "msg-canceled",
+        bottleName: "Canceled Bottle",
+        bottleLimit: 2,
+        maxPerPerson: 1,
+        createdBy: "mod-1",
+      });
+      store.setDropStatus(canceledDrop.id, "canceled");
+      const editCanceled = makeInteraction({
+        subcommand: "edit",
+        options: { drop: canceledDrop.id },
+      });
+      await command.execute(editCanceled);
+      expect(lastReply(editCanceled).content).toBe("Locked or canceled drops cannot be edited.");
 
       // Legacy drop (maxPerPerson: null) with active sign-ups CAN raise bottleLimit via Counts edit
       const legacyDrop = store.createDrop({
@@ -1174,6 +1238,125 @@ describe("wizard Components V2 views", () => {
       expect(isValidV2Message(hugePreview)).toBe(true);
       expect(countV2Components(hugePreview.components)).toBeLessThanOrEqual(MAX_V2_COMPONENTS);
       expect(countV2TextDisplayChars(hugePreview.components)).toBeLessThanOrEqual(
+        MAX_V2_TEXT_CHARS
+      );
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  test("buildEditDropPayload renders V2 SectionBuilder rows, top notices/errors, image handling, and respects V2 limits", () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bill-edit-v2-"));
+    try {
+      const saved = saveImageBuffer(dataDir, "drop-edit-v2", TINY_PNG, "png");
+      const drop = {
+        id: "drop-edit-v2",
+        bottleName: "EH Taylor Small Batch",
+        description: "Caramel corn, butterscotch, and licorice.",
+        price: "$54.99",
+        location: "Liquor Barn Hamburg",
+        bottleLimit: 12,
+        maxPerPerson: 2,
+        closeTime: "2026-12-01T18:00:00.000Z",
+        imagePath: saved.imagePath,
+        imageName: saved.imageName,
+        status: "open",
+      };
+      const counts = {
+        allocated: 2,
+        waitlisted: 1,
+        allocatedBottles: 3,
+        bottleLimit: 12,
+        maxPerPerson: 2,
+      };
+
+      const payload = buildEditDropPayload(drop, counts, {
+        dataDir,
+        notice: "Drop updated.",
+        error: "Could not lower count.",
+      });
+
+      expect(isValidDropV2Payload(payload)).toBe(true);
+      expect(payload.files).toHaveLength(1);
+      expect(payload.attachments).toEqual([]);
+      expect(dropPostMediaUrls(payload)).toEqual([`attachment://${saved.imageName}`]);
+
+      // Notice and error appear together in the first TextDisplay at the top of the container
+      const container = dropPostContainer(payload);
+      const firstChild = toPlainComponent(container.components[0]);
+      expect(firstChild.type).toBe(ComponentType.TextDisplay);
+      expect(firstChild.content).toContain("❌ Could not lower count.");
+      expect(firstChild.content).toContain("Drop updated.");
+
+      // Four SectionBuilder rows for Basics, Picture, Pickup, and Counts with edit button accessories
+      const sections = container.components
+        .map(toPlainComponent)
+        .filter((c) => c.type === ComponentType.Section);
+      expect(sections).toHaveLength(4);
+      expect(sections.map((s) => s.accessory?.label)).toEqual([
+        "Edit Basics",
+        "Edit Picture",
+        "Edit Pickup",
+        "Edit Counts",
+      ]);
+      expect(sections.map((s) => s.accessory?.custom_id)).toEqual([
+        editOpenStepCustomId("basics", drop.id),
+        editOpenStepCustomId("picture", drop.id),
+        editOpenStepCustomId("pickup", drop.id),
+        editOpenStepCustomId("counts", drop.id),
+      ]);
+
+      const text = dropPostText(payload);
+      expect(text).toContain("## EH Taylor Small Batch");
+      expect(text).toContain("Caramel corn, butterscotch, and licorice.");
+      expect(text).toContain("$54.99");
+      expect(text).toContain("Liquor Barn Hamburg");
+      expect(text).toContain("3/12 bottles taken");
+      expect(dropPostFooter(payload)).toContain("Open");
+
+      // Missing on-disk image omits MediaGallery instead of emitting a broken attachment://
+      const missingImg = buildEditDropPayload(
+        { ...drop, imagePath: "drop-images/missing.png", imageName: "missing.png" },
+        counts,
+        { dataDir }
+      );
+      expect(isValidDropV2Payload(missingImg)).toBe(true);
+      expect(missingImg.files).toBeUndefined();
+      expect(dropPostMediaUrls(missingImg)).toEqual([]);
+      expect(dropPostText(missingImg)).toContain("_Image file missing_");
+
+      // Legacy imageless drop with no limit/maxPerPerson renders cleanly
+      const legacyPayload = buildEditDropPayload(
+        {
+          id: "drop-legacy-v2",
+          bottleName: "Legacy Drop",
+          description: null,
+          price: null,
+          location: null,
+          bottleLimit: null,
+          maxPerPerson: null,
+          closeTime: null,
+          imagePath: null,
+          imageName: null,
+          status: "open",
+        },
+        { allocated: 1, waitlisted: 0, bottleLimit: null, maxPerPerson: null },
+        { dataDir }
+      );
+      expect(isValidDropV2Payload(legacyPayload)).toBe(true);
+      expect(dropPostMediaUrls(legacyPayload)).toEqual([]);
+      expect(dropPostText(legacyPayload)).toContain("_Single bottle (legacy)_");
+      expect(dropPostText(legacyPayload)).toContain("_Unlimited_");
+
+      // Oversized description stays within 4,000 text chars and 40 components
+      const hugePayload = buildEditDropPayload(
+        { ...drop, description: "x".repeat(5000) },
+        counts,
+        { dataDir, error: "Validation error", notice: "Drop updated." }
+      );
+      expect(isValidDropV2Payload(hugePayload)).toBe(true);
+      expect(countV2Components(hugePayload.components)).toBeLessThanOrEqual(MAX_V2_COMPONENTS);
+      expect(countV2TextDisplayChars(hugePayload.components)).toBeLessThanOrEqual(
         MAX_V2_TEXT_CHARS
       );
     } finally {
