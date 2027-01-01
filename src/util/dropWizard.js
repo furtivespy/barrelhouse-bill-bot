@@ -10,6 +10,7 @@ import {
   MediaGalleryItemBuilder,
   MessageFlags,
   ModalBuilder,
+  SectionBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
   StringSelectMenuBuilder,
@@ -32,8 +33,9 @@ import {
   DROP_EMBED_COLOR,
   DropCreateValidationError,
   buildDropContainer,
-  buildDropEmbed,
   discordTimestamp,
+  formatDropStatus,
+  formatSignupCounts,
   parseCloseTime,
 } from "./dropPost.js";
 
@@ -925,45 +927,147 @@ function buildWizardStepPayload(
 
 function buildEditDropPayload(
   drop,
-  counts,
-  { signups = [], dataDir = null, notice = null, error = null } = {}
+  counts = {},
+  { dataDir = null, notice = null, error = null } = {}
 ) {
-  const lines = [];
-  if (error) lines.push(`❌ ${error}`);
-  if (notice) lines.push(notice);
-  if (lines.length === 0) {
-    lines.push(`Editing **${drop.bottleName}**. Choose a section below to update.`);
-  }
+  const trimmedError = typeof error === "string" ? error.trim() : "";
+  const trimmedNotice = typeof notice === "string" ? notice.trim() : "";
+  const alertLines = [];
+  if (trimmedError) alertLines.push(`❌ ${truncateText(trimmedError, 500)}`);
+  if (trimmedNotice) alertLines.push(truncateText(trimmedNotice, 500));
+  const alertText = alertLines.join("\n");
 
   const attachment =
-    dataDir && drop.imagePath
-      ? buildDropImageAttachment(dataDir, drop)
+    dataDir && drop?.imagePath ? buildDropImageAttachment(dataDir, drop) : null;
+  const hasValidImage = Boolean(attachment || (!dataDir && drop?.imagePath));
+  const resolvedImageName = attachment
+    ? attachment.name
+    : hasValidImage
+      ? drop.imageName || path.basename(drop.imagePath)
       : null;
 
-  const embed = buildDropEmbed(drop, counts, { signups });
-  const editRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(editOpenStepCustomId("basics", drop.id))
-      .setLabel("Edit Basics")
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(editOpenStepCustomId("picture", drop.id))
-      .setLabel("Edit Picture")
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(editOpenStepCustomId("pickup", drop.id))
-      .setLabel("Edit Pickup")
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(editOpenStepCustomId("counts", drop.id))
-      .setLabel("Edit Counts")
-      .setStyle(ButtonStyle.Secondary)
+  const maxPerPerson = counts?.maxPerPerson ?? drop?.maxPerPerson ?? null;
+  const signupCounts = {
+    allocated: counts?.allocated ?? 0,
+    waitlisted: counts?.waitlisted ?? 0,
+    bottleLimit: counts?.bottleLimit ?? drop?.bottleLimit ?? null,
+    maxPerPerson,
+    allocatedBottles: counts?.allocatedBottles,
+  };
+
+  const trimmedBottle = typeof drop?.bottleName === "string" ? drop.bottleName.trim() : "";
+  const title = truncateText(trimmedBottle || "Bottle Drop", 256);
+  const headerText = `## ${title}`;
+
+  const trimmedPrice = typeof drop?.price === "string" ? drop.price.trim() : "";
+  const trimmedLocation = typeof drop?.location === "string" ? drop.location.trim() : "";
+  const trimmedDescription =
+    typeof drop?.description === "string" ? drop.description.trim() : "";
+
+  const pictureStatus = resolvedImageName
+    ? "Uploaded and ready"
+    : drop?.imagePath
+      ? "_Image file missing_"
+      : "_None_";
+  const pictureText = `**Picture**\n${pictureStatus}`;
+  const pickupText = `**Pickup**\n**Location:** ${
+    trimmedLocation ? truncateText(trimmedLocation, 100) : "_None_"
+  } · **Closes:** ${drop?.closeTime ? discordTimestamp(drop.closeTime) : "_None_"}`;
+  const countsText = `**Counts**\n**Total bottles:** ${
+    signupCounts.bottleLimit != null ? signupCounts.bottleLimit : "_Unlimited_"
+  } · **Max/person:** ${
+    maxPerPerson != null ? maxPerPerson : "_Single bottle (legacy)_"
+  }\n**Sign-ups:** ${formatSignupCounts(signupCounts)}`;
+  const footerText = `-# ${formatDropStatus(drop?.status)} · Choose a section to edit`;
+
+  const basicsPrefix = `**Basics**\n**Bottle:** ${truncateText(
+    trimmedBottle || "Bottle Drop",
+    100
+  )} · **Price:** ${trimmedPrice ? truncateText(trimmedPrice, 40) : "_None_"}`;
+
+  const fixedChars =
+    alertText.length +
+    headerText.length +
+    basicsPrefix.length +
+    pictureText.length +
+    pickupText.length +
+    countsText.length +
+    footerText.length;
+  const descBudget = Math.max(0, MAX_V2_TEXT_CHARS - fixedChars - 1);
+  const descriptionBody = trimmedDescription
+    ? truncateText(trimmedDescription, descBudget)
+    : descBudget >= "_No description_".length
+      ? "_No description_"
+      : "";
+  const basicsText = descriptionBody ? `${basicsPrefix}\n${descriptionBody}` : basicsPrefix;
+
+  const container = new ContainerBuilder().setAccentColor(DROP_EMBED_COLOR);
+
+  if (alertText) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(alertText));
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    );
+  }
+
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText));
+
+  if (resolvedImageName) {
+    const item = new MediaGalleryItemBuilder().setURL(`attachment://${resolvedImageName}`);
+    if (trimmedBottle) {
+      item.setDescription(truncateText(trimmedBottle, 1024));
+    }
+    container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(item));
+  }
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
   );
 
+  container.addSectionComponents(
+    new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(basicsText))
+      .setButtonAccessory(
+        new ButtonBuilder()
+          .setCustomId(editOpenStepCustomId("basics", drop.id))
+          .setLabel("Edit Basics")
+          .setStyle(ButtonStyle.Secondary)
+      ),
+    new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(pictureText))
+      .setButtonAccessory(
+        new ButtonBuilder()
+          .setCustomId(editOpenStepCustomId("picture", drop.id))
+          .setLabel("Edit Picture")
+          .setStyle(ButtonStyle.Secondary)
+      ),
+    new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(pickupText))
+      .setButtonAccessory(
+        new ButtonBuilder()
+          .setCustomId(editOpenStepCustomId("pickup", drop.id))
+          .setLabel("Edit Pickup")
+          .setStyle(ButtonStyle.Secondary)
+      ),
+    new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(countsText))
+      .setButtonAccessory(
+        new ButtonBuilder()
+          .setCustomId(editOpenStepCustomId("counts", drop.id))
+          .setLabel("Edit Counts")
+          .setStyle(ButtonStyle.Secondary)
+      )
+  );
+
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+  );
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(footerText));
+
   const payload = {
-    content: lines.join("\n"),
-    embeds: [embed],
-    components: [editRow],
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
   };
   if (attachment) {
     payload.files = [attachment];
