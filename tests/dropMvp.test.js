@@ -568,7 +568,10 @@ describe("MVP mod role and drop channel integration", () => {
         roleIds: ["role-mod"],
       });
       await routeInteraction(harness.client, list);
-      expect(lastPrivateReply(list).embeds[0].toJSON().title).toBe("EH Taylor Barrel Proof");
+      const listReply = lastPrivateReply(list);
+      expect(isValidDropV2Payload(listReply)).toBe(true);
+      expect(isEphemeralPayload(listReply)).toBe(true);
+      expect(dropPostText(listReply)).toContain("## EH Taylor Barrel Proof");
 
       // Setting a nonexistent channel fails safely without posting to #mod-chat
       await routeInteraction(

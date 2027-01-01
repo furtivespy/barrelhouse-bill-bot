@@ -39,6 +39,7 @@ import {
   formatPickupReply,
   formatRemoveReply,
   hasDropManagePermission,
+  parseListPageButtonCustomId,
   parseMaxButtonCustomId,
   parseMaxModalCustomId,
   parsePickupButtonCustomId,
@@ -152,6 +153,60 @@ async function deferPrivately(interaction) {
   if (!interaction.deferred && !interaction.replied && typeof interaction.deferReply === "function") {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   }
+}
+
+async function deferComponentUpdate(interaction) {
+  if (interaction?.deferred || interaction?.replied) return null;
+  if (typeof interaction?.deferUpdate === "function") {
+    await interaction.deferUpdate();
+    return "update";
+  }
+  if (typeof interaction?.update === "function") {
+    return "direct";
+  }
+  if (typeof interaction?.deferReply === "function") {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    return "reply";
+  }
+  return null;
+}
+
+async function respondComponentUpdate(interaction, payload, deferMode) {
+  if (deferMode === "update" && typeof interaction?.editReply === "function") {
+    try {
+      await interaction.editReply(payload);
+      return;
+    } catch (error) {
+      if (typeof interaction?.followUp === "function") {
+        await interaction.followUp({
+          ...payload,
+          flags: mergeEphemeralFlags(payload.flags),
+        });
+        return;
+      }
+      throw error;
+    }
+  }
+  if (
+    typeof interaction?.update === "function" &&
+    !interaction.deferred &&
+    !interaction.replied
+  ) {
+    await interaction.update(payload);
+    return;
+  }
+  await replyPrivately(interaction, null, payload);
+}
+
+async function replyComponentError(interaction, errorPayload, deferMode) {
+  if (deferMode === "update" && typeof interaction?.followUp === "function") {
+    await interaction.followUp({
+      ...errorPayload,
+      flags: mergeEphemeralFlags(errorPayload.flags),
+    });
+    return;
+  }
+  await replyPrivately(interaction, null, errorPayload);
 }
 
 const DROP_ERROR_HINTS = new Map([
@@ -940,30 +995,65 @@ class Drop extends SlashCommand {
     }
   }
 
-  async handlePickupButton(interaction, pickup) {
+  async resolveModListButtonContext(interaction, dropId, requiredStoreMethod) {
     if (await this.denyUnlessDropManager(interaction)) {
-      return;
+      return null;
     }
 
     const store = this.client?.drops;
-    if (!store || typeof store.setPickupStatus !== "function") {
-      await replyPrivately(interaction, "Drop storage is not available.");
-      return;
+    if (!store || typeof store[requiredStoreMethod] !== "function") {
+      await replyPrivately(
+        interaction,
+        null,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "Drop storage is not available.",
+          accentColor: ERROR_ACCENT_COLOR,
+        })
+      );
+      return null;
     }
 
-    await deferPrivately(interaction);
+    const deferMode = await deferComponentUpdate(interaction);
+    const drop = typeof store.getDrop === "function" ? store.getDrop(dropId) : undefined;
+    if (!drop) {
+      await replyComponentError(
+        interaction,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "That drop could not be found.",
+          accentColor: ERROR_ACCENT_COLOR,
+        }),
+        deferMode
+      );
+      return null;
+    }
+    if (drop.guildId !== interaction.guildId) {
+      await replyComponentError(
+        interaction,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "That drop is not in this server.",
+          accentColor: ERROR_ACCENT_COLOR,
+        }),
+        deferMode
+      );
+      return null;
+    }
 
+    return { store, drop, deferMode };
+  }
+
+  async handlePickupButton(interaction, pickup) {
+    const context = await this.resolveModListButtonContext(
+      interaction,
+      pickup.dropId,
+      "setPickupStatus"
+    );
+    if (!context) return;
+
+    const { store, deferMode } = context;
     try {
-      const drop = typeof store.getDrop === "function" ? store.getDrop(pickup.dropId) : undefined;
-      if (!drop) {
-        await replyPrivately(interaction, "That drop could not be found.");
-        return;
-      }
-      if (drop.guildId !== interaction.guildId) {
-        await replyPrivately(interaction, "That drop is not in this server.");
-        return;
-      }
-
       const result = store.setPickupStatus(pickup.dropId, pickup.userId, pickup.pickupStatus);
       const lastMaxChange =
         typeof store.getLatestMaxChange === "function"
@@ -971,17 +1061,45 @@ class Drop extends SlashCommand {
           : null;
       const payload = buildModListPayload(result.drop, store.listSignups(result.drop.id), {
         lastMaxChange,
+        page: pickup.page ?? 1,
+        notice: formatPickupReply(result.signup),
       });
-      if (typeof interaction.update === "function" && !interaction.deferred && !interaction.replied) {
-        await interaction.update(payload);
-        return result;
-      }
-      await replyPrivately(interaction, formatPickupReply(result.signup), payload);
+      await respondComponentUpdate(interaction, payload, deferMode);
       return result;
     } catch (error) {
       const errorPayload = buildDropCommandErrorPayload(error);
       if (errorPayload) {
-        await replyPrivately(interaction, null, errorPayload);
+        await replyComponentError(interaction, errorPayload, deferMode);
+        return;
+      }
+      throw error;
+    }
+  }
+
+  async handleListPageButton(interaction, pageAction) {
+    const context = await this.resolveModListButtonContext(
+      interaction,
+      pageAction.dropId,
+      "getDrop"
+    );
+    if (!context) return;
+
+    const { store, drop, deferMode } = context;
+    try {
+      const lastMaxChange =
+        typeof store.getLatestMaxChange === "function"
+          ? store.getLatestMaxChange(drop.id)
+          : null;
+      const payload = buildModListPayload(drop, store.listSignups(drop.id), {
+        lastMaxChange,
+        page: pageAction.page,
+      });
+      await respondComponentUpdate(interaction, payload, deferMode);
+      return drop;
+    } catch (error) {
+      const errorPayload = buildDropCommandErrorPayload(error);
+      if (errorPayload) {
+        await replyComponentError(interaction, errorPayload, deferMode);
         return;
       }
       throw error;
@@ -2317,6 +2435,11 @@ class Drop extends SlashCommand {
     const pickup = parsePickupButtonCustomId(interaction.customId);
     if (pickup) {
       return this.handlePickupButton(interaction, pickup);
+    }
+
+    const listPage = parseListPageButtonCustomId(interaction.customId);
+    if (listPage) {
+      return this.handleListPageButton(interaction, listPage);
     }
 
     const maxDropId = parseMaxButtonCustomId(interaction.customId);
