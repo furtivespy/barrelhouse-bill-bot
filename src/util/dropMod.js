@@ -34,9 +34,7 @@ const MAX_BUTTON_PREFIX = "drop:max:";
 const MAX_MODAL_PREFIX = "drop:max-modal:";
 const MAX_MODAL_FIELD_ID = "max_per_person";
 const MOD_LIST_PAGE_SIZE = 5;
-const MAX_PICKUP_BUTTON_USERS = MOD_LIST_PAGE_SIZE;
 const WAITLIST_COLLAPSE_THRESHOLD = 5;
-const LIST_DESCRIPTION_LIMIT = 4000;
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
 const ROLE_MENTION_RE = /^<@&(\d+)>$/;
 const CHANNEL_MENTION_RE = /^<#(\d+)>$/;
@@ -398,54 +396,6 @@ function formatLastMaxChange(event) {
   return `Max ${verb} ${before} → ${after}${actor}${timePart}`;
 }
 
-function formatModListDescription(
-  signups,
-  bottleLimit,
-  { maxPerPerson = null, lastMaxChange = null } = {}
-) {
-  const { allocated, waitlist } = rosterSections(signups);
-  const showQty = maxPerPerson != null;
-  let allocatedHeader;
-  if (showQty) {
-    const heldBottles = allocated.reduce((sum, row) => sum + (row.heldQty ?? 1), 0);
-    allocatedHeader =
-      bottleLimit == null
-        ? `**Allocated** (${heldBottles} bottles)`
-        : `**Allocated** (${heldBottles}/${bottleLimit} bottles)`;
-  } else {
-    allocatedHeader =
-      bottleLimit == null
-        ? `**Allocated** (${allocated.length})`
-        : `**Allocated** (${allocated.length}/${bottleLimit})`;
-  }
-  const allocatedLines = allocated.map((row, index) => {
-    const qtyPart = showQty ? ` ${formatModQuantity(row)}` : "";
-    return `${index + 1}. ${mention(row.userId)}${qtyPart} — ${formatPickupLabel(row.pickupStatus)}`;
-  });
-  const waitlistLines = waitlist.map((row, index) => {
-    const qtyPart = showQty ? ` ${formatModQuantity(row)}` : "";
-    return `${index + 1}. ${mention(row.userId)}${qtyPart}`;
-  });
-
-  const parts = [];
-  const lastMaxLine = formatLastMaxChange(lastMaxChange);
-  if (lastMaxLine) {
-    parts.push(lastMaxLine, "");
-  }
-  parts.push(
-    allocatedHeader,
-    allocatedLines.length ? allocatedLines.join("\n") : "_None_",
-    "",
-    `**Waitlist** (${waitlist.length})`,
-    waitlistLines.length ? waitlistLines.join("\n") : "_None_"
-  );
-  let text = parts.join("\n");
-  if (text.length > LIST_DESCRIPTION_LIMIT) {
-    text = `${text.slice(0, LIST_DESCRIPTION_LIMIT - 48).trimEnd()}\n… Use /drop export for the full list.`;
-  }
-  return text;
-}
-
 function maxButtonCustomId(dropId) {
   return `${MAX_BUTTON_PREFIX}${dropId}`;
 }
@@ -589,26 +539,27 @@ function parseListPageButtonCustomId(customId) {
   return { dropId, direction, page: Number(pageRaw) };
 }
 
-function formatModListHeader(drop, { allocated, waitlist, heldBottles, showQty }) {
+function formatAllocatedCountLabel({ allocatedCount, heldBottles, bottleLimit, showQty }) {
+  if (showQty) {
+    return bottleLimit == null
+      ? `${heldBottles} bottles`
+      : `${heldBottles}/${bottleLimit} bottles`;
+  }
+  return bottleLimit == null ? `${allocatedCount}` : `${allocatedCount}/${bottleLimit}`;
+}
+
+function formatModListHeader(drop, { allocated, waitlist, allocatedCountLabel, showQty }) {
   const title = truncateText(
     String(drop?.bottleName || "Bottle Drop").trim() || "Bottle Drop",
     256
   );
   const statusLabel = formatDropStatus(drop?.status);
-  const memberWord = allocated.length === 1 ? "member" : "members";
   let summaryLine;
   if (showQty) {
-    const bottlePart =
-      drop?.bottleLimit == null
-        ? `${heldBottles} bottles (${allocated.length} ${memberWord})`
-        : `${heldBottles}/${drop.bottleLimit} bottles (${allocated.length} ${memberWord})`;
-    summaryLine = `**Status:** ${statusLabel} · **Allocated:** ${bottlePart} · max ${drop.maxPerPerson}/person · **Waitlist:** ${waitlist.length}`;
+    const memberWord = allocated.length === 1 ? "member" : "members";
+    summaryLine = `**Status:** ${statusLabel} · **Allocated:** ${allocatedCountLabel} (${allocated.length} ${memberWord}) · max ${drop.maxPerPerson}/person · **Waitlist:** ${waitlist.length}`;
   } else {
-    const allocPart =
-      drop?.bottleLimit == null
-        ? `${allocated.length}`
-        : `${allocated.length}/${drop.bottleLimit}`;
-    summaryLine = `**Status:** ${statusLabel} · **Allocated:** ${allocPart} · **Waitlist:** ${waitlist.length}`;
+    summaryLine = `**Status:** ${statusLabel} · **Allocated:** ${allocatedCountLabel} · **Waitlist:** ${waitlist.length}`;
   }
   return `## ${title}\n${summaryLine}`;
 }
@@ -616,7 +567,7 @@ function formatModListHeader(drop, { allocated, waitlist, heldBottles, showQty }
 function buildModListPayload(
   drop,
   signups = [],
-  { lastMaxChange = null, page = 1, pageSize = MOD_LIST_PAGE_SIZE, notice = null } = {}
+  { lastMaxChange = null, page = 1, notice = null } = {}
 ) {
   const { allocated, waitlist } = rosterSections(signups);
   const showQty = drop.maxPerPerson != null;
@@ -624,34 +575,29 @@ function buildModListPayload(
     ? allocated.reduce((sum, row) => sum + (row.heldQty ?? 1), 0)
     : allocated.length;
 
-  const resolvedPageSize = Math.min(
-    Math.max(1, Math.trunc(Number(pageSize) || MOD_LIST_PAGE_SIZE)),
-    MOD_LIST_PAGE_SIZE
-  );
-  const totalPages = Math.max(1, Math.ceil(allocated.length / resolvedPageSize));
+  const totalPages = Math.max(1, Math.ceil(allocated.length / MOD_LIST_PAGE_SIZE));
   const safePage = Math.min(Math.max(1, Math.trunc(Number(page) || 1)), totalPages);
-  const startIndex = (safePage - 1) * resolvedPageSize;
-  const pageItems = allocated.slice(startIndex, startIndex + resolvedPageSize);
+  const startIndex = (safePage - 1) * MOD_LIST_PAGE_SIZE;
+  const pageItems = allocated.slice(startIndex, startIndex + MOD_LIST_PAGE_SIZE);
   const buttonPage = safePage > 1 ? safePage : null;
 
   const statusLabel = formatDropStatus(drop.status);
+  const allocatedCountLabel = formatAllocatedCountLabel({
+    allocatedCount: allocated.length,
+    heldBottles,
+    bottleLimit: drop.bottleLimit ?? null,
+    showQty,
+  });
   const headerText = formatModListHeader(drop, {
     allocated,
     waitlist,
-    heldBottles,
+    allocatedCountLabel,
     showQty,
   });
 
   const lastMaxLine = formatLastMaxChange(lastMaxChange);
   const lastMaxText = lastMaxLine ? `**Last max change**\n${lastMaxLine}` : null;
 
-  const allocatedCountLabel = showQty
-    ? drop.bottleLimit == null
-      ? `${heldBottles} bottles`
-      : `${heldBottles}/${drop.bottleLimit} bottles`
-    : drop.bottleLimit == null
-      ? `${allocated.length}`
-      : `${allocated.length}/${drop.bottleLimit}`;
   const allocatedHeading =
     totalPages > 1
       ? `**Allocated** (${allocatedCountLabel} · Page ${safePage}/${totalPages})`
@@ -741,6 +687,7 @@ function buildModListPayload(
       const qtyPart = showQty ? ` ${formatModQuantity(row)}` : "";
       return `${index + 1}. ${mention(row.userId)}${qtyPart}`;
     });
+    const exportHint = " (use /drop export for the full list)";
     if (waitlist.length <= WAITLIST_COLLAPSE_THRESHOLD) {
       const prefix = `**Waitlist** (${waitlist.length})\n`;
       const budget = Math.max(0, MAX_V2_TEXT_CHARS - usedChars - prefix.length);
@@ -748,15 +695,28 @@ function buildModListPayload(
       const waitlistText = fitted ? `${prefix}${fitted}` : prefix.trimEnd();
       container.addTextDisplayComponents(new TextDisplayBuilder().setContent(waitlistText));
     } else {
-      const budget = Math.max(0, MAX_V2_TEXT_CHARS - usedChars);
-      const fitted = truncateLines(waitlistLines, budget) || "_None_";
+      const label = truncateText(`Waitlist (${waitlist.length})`, MAX_COLLAPSIBLE_LABEL);
+      const description = truncateText(
+        "Expand to view waitlisted members",
+        MAX_COLLAPSIBLE_DESCRIPTION
+      );
+      const fullJoined = waitlistLines.join("\n");
+      const rawBudget = Math.max(0, MAX_V2_TEXT_CHARS - usedChars - label.length - description.length);
+      let fitted;
+      if (fullJoined.length <= rawBudget) {
+        fitted = fullJoined;
+      } else {
+        const hintBudget = Math.max(0, rawBudget - exportHint.length);
+        const truncated = truncateLines(waitlistLines, hintBudget);
+        fitted = truncated
+          ? `${truncated}${exportHint}`
+          : truncateText("Use /drop export for the full list.", rawBudget) || "…";
+      }
       container.addCollapsibleComponents(
         new CollapsibleBuilder().addItems(
           new CollapsibleItemBuilder()
-            .setLabel(truncateText(`Waitlist (${waitlist.length})`, MAX_COLLAPSIBLE_LABEL))
-            .setDescription(
-              truncateText("Expand to view waitlisted members", MAX_COLLAPSIBLE_DESCRIPTION)
-            )
+            .setLabel(label)
+            .setDescription(description)
             .setExpanded(false)
             .addTextDisplayComponents(new TextDisplayBuilder().setContent(fitted))
         )
@@ -908,7 +868,6 @@ export {
   MAX_BUTTON_PREFIX,
   MAX_MODAL_FIELD_ID,
   MAX_MODAL_PREFIX,
-  MAX_PICKUP_BUTTON_USERS,
   MOD_LIST_PAGE_SIZE,
   PICKUP_BUTTON_PREFIX,
   SIGNUP_CSV_HEADERS,
@@ -924,7 +883,6 @@ export {
   formatDropManageDenied,
   formatLastMaxChange,
   formatMaxChangeReply,
-  formatModListDescription,
   formatPickupLabel,
   formatPickupReply,
   formatRemoveReply,

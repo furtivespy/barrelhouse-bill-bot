@@ -14,7 +14,6 @@ import {
   csvFilename,
   dropAutocompleteChoices,
   escapeCsvField,
-  formatModListDescription,
   formatPickupReply,
   formatRemoveReply,
   hasDropManagePermission,
@@ -263,7 +262,12 @@ describe("mod list formatting and CSV", () => {
       ...signups.filter((row) => row.status === "removed"),
     ];
 
-    const text = formatModListDescription(ordered, 2);
+    const payload = buildModListPayload(
+      { id: "drop-1", bottleName: "Weller", bottleLimit: 2, status: "open" },
+      ordered
+    );
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    const text = dropPostText(payload);
     expect(text).toContain("**Allocated** (2/2)");
     expect(text).toContain("1. <@first-in> — pending");
     expect(text).toContain("2. <@second-in> — picked up");
@@ -470,7 +474,9 @@ describe("mod list formatting and CSV", () => {
     ];
     const hugePayload = buildModListPayload(drop, hugeSignups, { lastMaxChange, page: 1 });
     expect(isValidDropV2Payload(hugePayload)).toBe(true);
+    expect(dropPostText(hugePayload).length).toBeLessThanOrEqual(4000);
     expect(dropPostText(hugePayload)).toContain("… and");
+    expect(dropPostText(hugePayload)).toContain("/drop export");
 
     // Canceled drop hides Change max
     const canceledPayload = buildModListPayload({ ...drop, status: "canceled" }, signups);

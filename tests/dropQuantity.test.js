@@ -14,7 +14,6 @@ import DropStore, {
 import {
   buildModListPayload,
   buildSignupCsv,
-  formatModListDescription,
 } from "../src/util/dropMod.js";
 import {
   buildDropComponents,
@@ -417,18 +416,16 @@ describe("display formatting for quantities", () => {
     expect(formatAllocatedList(signups, { showQuantity: true })).toBe("1. <@sam> ×2\n2. <@alex> ×1");
     expect(formatAllocatedList(signups, { showQuantity: false })).toBe("1. <@sam>\n2. <@alex>");
 
-    const modDesc = formatModListDescription(signups, 3, { maxPerPerson: 3 });
-    expect(modDesc).toContain("**Allocated** (3/3 bottles)");
-    expect(modDesc).toContain("1. <@sam> ×2 — pending");
-    expect(modDesc).toContain("2. <@alex> ×1 of 3 — picked up");
-    expect(modDesc).toContain("1. <@pat> ×0 of 2");
-
     const modPayload = buildModListPayload(
       { id: "d1", bottleName: "Weller", bottleLimit: 3, maxPerPerson: 3, status: "open" },
       signups
     );
     expect(isValidDropV2Payload(modPayload)).toBe(true);
-    expect(dropPostText(modPayload)).toContain("×1 of 3");
+    const modText = dropPostText(modPayload);
+    expect(modText).toContain("**Allocated** (3/3 bottles)");
+    expect(modText).toContain("1. <@sam> ×2 — pending");
+    expect(modText).toContain("2. <@alex> ×1 of 3 — picked up");
+    expect(modText).toContain("1. <@pat> ×0 of 2");
 
     const csv = buildSignupCsv(signups);
     expect(csv).toContain("requested_qty,held_qty");

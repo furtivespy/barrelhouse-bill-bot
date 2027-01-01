@@ -173,8 +173,19 @@ async function deferComponentUpdate(interaction) {
 
 async function respondComponentUpdate(interaction, payload, deferMode) {
   if (deferMode === "update" && typeof interaction?.editReply === "function") {
-    await interaction.editReply(payload);
-    return;
+    try {
+      await interaction.editReply(payload);
+      return;
+    } catch (error) {
+      if (typeof interaction?.followUp === "function") {
+        await interaction.followUp({
+          ...payload,
+          flags: mergeEphemeralFlags(payload.flags),
+        });
+        return;
+      }
+      throw error;
+    }
   }
   if (
     typeof interaction?.update === "function" &&
@@ -984,13 +995,13 @@ class Drop extends SlashCommand {
     }
   }
 
-  async handlePickupButton(interaction, pickup) {
+  async resolveModListButtonContext(interaction, dropId, requiredStoreMethod) {
     if (await this.denyUnlessDropManager(interaction)) {
-      return;
+      return null;
     }
 
     const store = this.client?.drops;
-    if (!store || typeof store.setPickupStatus !== "function") {
+    if (!store || typeof store[requiredStoreMethod] !== "function") {
       await replyPrivately(
         interaction,
         null,
@@ -1000,38 +1011,49 @@ class Drop extends SlashCommand {
           accentColor: ERROR_ACCENT_COLOR,
         })
       );
-      return;
+      return null;
     }
 
     const deferMode = await deferComponentUpdate(interaction);
+    const drop = typeof store.getDrop === "function" ? store.getDrop(dropId) : undefined;
+    if (!drop) {
+      await replyComponentError(
+        interaction,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "That drop could not be found.",
+          accentColor: ERROR_ACCENT_COLOR,
+        }),
+        deferMode
+      );
+      return null;
+    }
+    if (drop.guildId !== interaction.guildId) {
+      await replyComponentError(
+        interaction,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "That drop is not in this server.",
+          accentColor: ERROR_ACCENT_COLOR,
+        }),
+        deferMode
+      );
+      return null;
+    }
 
+    return { store, drop, deferMode };
+  }
+
+  async handlePickupButton(interaction, pickup) {
+    const context = await this.resolveModListButtonContext(
+      interaction,
+      pickup.dropId,
+      "setPickupStatus"
+    );
+    if (!context) return;
+
+    const { store, deferMode } = context;
     try {
-      const drop = typeof store.getDrop === "function" ? store.getDrop(pickup.dropId) : undefined;
-      if (!drop) {
-        await replyComponentError(
-          interaction,
-          buildNoticeV2Payload({
-            title: "Drop error",
-            message: "That drop could not be found.",
-            accentColor: ERROR_ACCENT_COLOR,
-          }),
-          deferMode
-        );
-        return;
-      }
-      if (drop.guildId !== interaction.guildId) {
-        await replyComponentError(
-          interaction,
-          buildNoticeV2Payload({
-            title: "Drop error",
-            message: "That drop is not in this server.",
-            accentColor: ERROR_ACCENT_COLOR,
-          }),
-          deferMode
-        );
-        return;
-      }
-
       const result = store.setPickupStatus(pickup.dropId, pickup.userId, pickup.pickupStatus);
       const lastMaxChange =
         typeof store.getLatestMaxChange === "function"
@@ -1055,53 +1077,15 @@ class Drop extends SlashCommand {
   }
 
   async handleListPageButton(interaction, pageAction) {
-    if (await this.denyUnlessDropManager(interaction)) {
-      return;
-    }
+    const context = await this.resolveModListButtonContext(
+      interaction,
+      pageAction.dropId,
+      "getDrop"
+    );
+    if (!context) return;
 
-    const store = this.client?.drops;
-    if (!store || typeof store.getDrop !== "function") {
-      await replyPrivately(
-        interaction,
-        null,
-        buildNoticeV2Payload({
-          title: "Drop error",
-          message: "Drop storage is not available.",
-          accentColor: ERROR_ACCENT_COLOR,
-        })
-      );
-      return;
-    }
-
-    const deferMode = await deferComponentUpdate(interaction);
-
+    const { store, drop, deferMode } = context;
     try {
-      const drop = store.getDrop(pageAction.dropId);
-      if (!drop) {
-        await replyComponentError(
-          interaction,
-          buildNoticeV2Payload({
-            title: "Drop error",
-            message: "That drop could not be found.",
-            accentColor: ERROR_ACCENT_COLOR,
-          }),
-          deferMode
-        );
-        return;
-      }
-      if (drop.guildId !== interaction.guildId) {
-        await replyComponentError(
-          interaction,
-          buildNoticeV2Payload({
-            title: "Drop error",
-            message: "That drop is not in this server.",
-            accentColor: ERROR_ACCENT_COLOR,
-          }),
-          deferMode
-        );
-        return;
-      }
-
       const lastMaxChange =
         typeof store.getLatestMaxChange === "function"
           ? store.getLatestMaxChange(drop.id)

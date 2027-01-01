@@ -9,19 +9,19 @@ export default async (ctx) => {
     channelId: "channel-control-1",
     messageId: "msg-drop-1",
     bottleName: "George T. Stagg",
-    bottleLimit: 10,
+    bottleLimit: 8,
     maxPerPerson: 3,
     createdBy: "mod-1",
   });
 
-  // 7 allocated members (member-2 gets partial fill: 1 of 3) + 6 waitlisted members
+  // 7 allocated members (user-7 gets partial fill: ×1 of 3) + 6 waitlisted members
   session.drops.joinSignup(drop.id, "user-1", { quantity: 2, joinedAt: "2026-10-24T12:00:01.000Z" });
-  session.drops.joinSignup(drop.id, "user-2", { quantity: 3, joinedAt: "2026-10-24T12:00:02.000Z" });
+  session.drops.joinSignup(drop.id, "user-2", { quantity: 1, joinedAt: "2026-10-24T12:00:02.000Z" });
   session.drops.joinSignup(drop.id, "user-3", { quantity: 1, joinedAt: "2026-10-24T12:00:03.000Z" });
   session.drops.joinSignup(drop.id, "user-4", { quantity: 1, joinedAt: "2026-10-24T12:00:04.000Z" });
   session.drops.joinSignup(drop.id, "user-5", { quantity: 1, joinedAt: "2026-10-24T12:00:05.000Z" });
   session.drops.joinSignup(drop.id, "user-6", { quantity: 1, joinedAt: "2026-10-24T12:00:06.000Z" });
-  session.drops.joinSignup(drop.id, "user-7", { quantity: 1, joinedAt: "2026-10-24T12:00:07.000Z" });
+  session.drops.joinSignup(drop.id, "user-7", { quantity: 3, joinedAt: "2026-10-24T12:00:07.000Z" });
   for (let i = 8; i <= 13; i += 1) {
     session.drops.joinSignup(drop.id, `user-${i}`, {
       quantity: 2,
