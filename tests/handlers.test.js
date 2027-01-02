@@ -188,7 +188,9 @@ describe("event handler", () => {
       },
     });
 
-    expect(replies[0].content).toBe("Pong again!");
+    expect(isValidDropV2Payload(replies[0])).toBe(true);
+    expect(isEphemeralPayload(replies[0])).toBe(true);
+    expect(dropPostText(replies[0])).toContain("Pong again!");
   });
 
   test("interactionCreate routes a drop In button by customId prefix", async () => {

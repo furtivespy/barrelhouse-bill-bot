@@ -1,14 +1,78 @@
 import {
-  SlashCommandBuilder,
-  EmbedBuilder,
-  MessageFlags,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ContainerBuilder,
+  MessageFlags,
+  SectionBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  SlashCommandBuilder,
+  TextDisplayBuilder,
+  ThumbnailBuilder,
 } from "discord.js";
 import SlashCommand from "../../base/SlashCommand.js";
+import { isHttpUrl } from "../../util/discordV2.js";
 
 const PING_AGAIN_ID = "ping:again";
+const PING_ACCENT_COLOR = 0xc4a35a;
+
+function buildPingMessage({ avatarUrl = null } = {}) {
+  const heading = new TextDisplayBuilder().setContent("## Pong!");
+  const body = new TextDisplayBuilder().setContent(
+    "Barrelhouse Bill is online and ready to pour."
+  );
+
+  const container = new ContainerBuilder().setAccentColor(PING_ACCENT_COLOR);
+
+  if (isHttpUrl(avatarUrl)) {
+    container.addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(heading, body)
+        .setThumbnailAccessory(
+          new ThumbnailBuilder()
+            .setURL(avatarUrl)
+            .setDescription("Barrelhouse Bill avatar")
+        )
+    );
+  } else {
+    container.addTextDisplayComponents(heading, body);
+  }
+
+  container
+    .addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    )
+    .addActionRowComponents(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(PING_AGAIN_ID)
+          .setLabel("Again")
+          .setStyle(ButtonStyle.Secondary)
+      )
+    );
+
+  return {
+    flags: MessageFlags.Ephemeral | MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
+function buildPingAgainMessage() {
+  const container = new ContainerBuilder()
+    .setAccentColor(PING_ACCENT_COLOR)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent("### Pong again!"),
+      new TextDisplayBuilder().setContent("Component routing is working.")
+    );
+
+  return {
+    flags: MessageFlags.Ephemeral | MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
 
 class Ping extends SlashCommand {
   constructor(client) {
@@ -26,61 +90,17 @@ class Ping extends SlashCommand {
 
   async execute(interaction) {
     const client = this.client || interaction.client;
+    const avatarUrl = client?.user?.displayAvatarURL?.() ?? null;
 
-    console.log(client.user.displayAvatarURL().split(".").pop());
-    console.log(interaction.user.displayAvatarURL().split(".").pop());
-
-    const embed = new EmbedBuilder()
-      .setTitle(`PONG!`)
-      .setDescription("This is a EMBED ping Test")
-      .setColor(0xfa03ca)
-      .setImage(client.user.displayAvatarURL())
-      .setThumbnail(client.user.displayAvatarURL())
-      .setTimestamp(Date.now())
-      .setAuthor({
-        iconURL: interaction.user.displayAvatarURL(),
-        name: interaction.user.tag,
-      })
-      .setFooter({
-        iconURL: client.user.displayAvatarURL(),
-        text: client.user.tag,
-      })
-      .setURL(`https://github.com/furtivespy/barrelhouse-bill-bot`)
-      .addFields([
-        {
-          name: `Field 1`,
-          value: `Field Value 1`,
-          inline: true,
-        },
-        {
-          name: `Field 2`,
-          value: `Field value 2`,
-          inline: true,
-        },
-      ]);
-
-    const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId(PING_AGAIN_ID)
-        .setLabel("Again")
-        .setStyle(ButtonStyle.Secondary)
-    );
-
-    await interaction.reply({
-      content: "Pong!",
-      embeds: [embed],
-      components: [row],
-      flags: MessageFlags.Ephemeral,
-    });
+    await interaction.reply(buildPingMessage({ avatarUrl }));
   }
 
   async button(interaction) {
-    await interaction.reply({
-      content: "Pong again!",
-      flags: MessageFlags.Ephemeral,
-    });
+    await interaction.reply(buildPingAgainMessage());
   }
 }
 
 Ping.PING_AGAIN_ID = PING_AGAIN_ID;
+Ping.buildPingMessage = buildPingMessage;
+Ping.buildPingAgainMessage = buildPingAgainMessage;
 export default Ping;

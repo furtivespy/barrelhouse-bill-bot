@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   ComponentType,
   InteractionContextType,
-  MessageFlags,
   PermissionsBitField,
 } from "discord.js";
 import Drop from "../src/commands/slash/drop.js";
@@ -18,6 +17,7 @@ import {
 } from "../src/util/discordV2.js";
 import { DEFAULT_SETTINGS, getSettings, writeSettings } from "../src/util/settings.js";
 import {
+  dropPostButtons,
   dropPostContainer,
   dropPostText,
   isEphemeralPayload,
@@ -87,39 +87,104 @@ describe("slash command modules", () => {
 });
 
 describe("/ping", () => {
-  test("replies with an Again button routed by customId prefix", async () => {
+  test("replies with a private V2 container featuring avatar thumbnail, Again button inside, and no console output", async () => {
     const client = avatarClient();
     const ping = new Ping(client);
-    const reply = async (payload) => {
-      reply.calls = [...(reply.calls || []), payload];
-    };
+    const replies = [];
+    const logged = [];
+    const originalLog = console.log;
+    console.log = (...args) => logged.push(args);
 
-    await ping.execute({
-      user: {
-        displayAvatarURL: () => "https://cdn.example/user.jpg",
-        tag: "Tester#1234",
-      },
-      client,
-      reply,
+    try {
+      await ping.execute({
+        user: {
+          displayAvatarURL: () => "https://cdn.example/user.jpg",
+          tag: "Tester#1234",
+        },
+        client,
+        reply: async (payload) => {
+          replies.push(payload);
+        },
+      });
+    } finally {
+      console.log = originalLog;
+    }
+
+    expect(logged).toEqual([]);
+    expect(replies).toHaveLength(1);
+    const reply = replies[0];
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(isEphemeralPayload(reply)).toBe(true);
+    expect(reply.content).toBeUndefined();
+    expect(reply.embeds).toBeUndefined();
+
+    const text = dropPostText(reply);
+    expect(text).toContain("## Pong!");
+    expect(text).not.toContain("EMBED ping Test");
+    expect(text).not.toContain("Field 1");
+    expect(text).not.toContain("Field 2");
+
+    const container = dropPostContainer(reply);
+    const thumbnails = [];
+    walkV2Components([container], (comp) => {
+      if (comp.type === ComponentType.Thumbnail) {
+        thumbnails.push(comp);
+      }
     });
+    expect(thumbnails).toHaveLength(1);
+    expect(thumbnails[0].media.url).toBe("https://cdn.example/bot.png");
 
-    expect(reply.calls[0].content).toBe("Pong!");
-    expect(reply.calls[0].flags).toBe(MessageFlags.Ephemeral);
-    const row = reply.calls[0].components[0].toJSON();
-    expect(row.components[0].custom_id).toBe(Ping.PING_AGAIN_ID);
+    const buttons = dropPostButtons(reply);
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].custom_id).toBe(Ping.PING_AGAIN_ID);
+    expect(buttons[0].label).toBe("Again");
     expect(Ping.PING_AGAIN_ID.startsWith("ping:")).toBe(true);
   });
 
-  test("button handler replies Pong again", async () => {
-    const ping = new Ping(avatarClient());
-    const reply = async (payload) => {
-      reply.calls = [...(reply.calls || []), payload];
+  test("falls back cleanly when bot avatar URL is unavailable or non-HTTP", async () => {
+    const client = {
+      user: { displayAvatarURL: () => "javascript:alert(1)" },
+      logger: silentLogger(),
     };
+    const ping = new Ping(client);
+    const replies = [];
 
-    await ping.button({ reply });
+    await ping.execute({
+      client,
+      reply: async (payload) => replies.push(payload),
+    });
 
-    expect(reply.calls[0].content).toBe("Pong again!");
-    expect(reply.calls[0].flags).toBe(MessageFlags.Ephemeral);
+    const reply = replies[0];
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(isEphemeralPayload(reply)).toBe(true);
+    expect(dropPostText(reply)).toContain("## Pong!");
+    const thumbnails = [];
+    walkV2Components(reply.components, (comp) => {
+      if (comp.type === ComponentType.Thumbnail) {
+        thumbnails.push(comp);
+      }
+    });
+    expect(thumbnails).toHaveLength(0);
+    expect(dropPostButtons(reply)).toHaveLength(1);
+  });
+
+  test("button handler replies with a private V2 container saying Pong again", async () => {
+    const ping = new Ping(avatarClient());
+    const replies = [];
+
+    await ping.button({
+      reply: async (payload) => {
+        replies.push(payload);
+      },
+    });
+
+    expect(replies).toHaveLength(1);
+    const reply = replies[0];
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(isEphemeralPayload(reply)).toBe(true);
+    expect(reply.content).toBeUndefined();
+    expect(reply.embeds).toBeUndefined();
+    expect(dropPostText(reply)).toContain("Pong again!");
   });
 });
 
