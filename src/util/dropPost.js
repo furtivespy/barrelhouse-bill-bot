@@ -23,7 +23,7 @@ import {
   optionalTimestamp,
   requiredText,
 } from "../db/drops.js";
-import { MAX_V2_TEXT_CHARS, truncateText } from "./discordV2.js";
+import { MAX_V2_TEXT_CHARS, WARNING_ACCENT_COLOR, truncateText } from "./discordV2.js";
 import { buildDropImageAttachment } from "./dropImages.js";
 import {
   DEFAULT_TIME_ZONE,
@@ -695,6 +695,29 @@ function buildMemberNoticeMessage({ drop = null, title = null, message = "" } = 
   });
 }
 
+function buildDropSettleResultPayload({
+  drop = null,
+  action,
+  alreadySettled = false,
+  posted = true,
+  status = null,
+} = {}) {
+  const effectiveStatus =
+    status ?? drop?.status ?? (action === "cancel" ? "canceled" : "closed");
+  const body = formatDropPostUpdateReply({
+    action,
+    alreadySettled,
+    posted,
+    status: effectiveStatus,
+  });
+  return buildMemberReplyMessage({
+    title: resolveBottleTitle(drop),
+    body,
+    footer: formatDropStatus(effectiveStatus),
+    accentColor: posted ? DROP_EMBED_COLOR : WARNING_ACCENT_COLOR,
+  });
+}
+
 function buildDropContainer(
   drop,
   counts = {},
@@ -974,6 +997,7 @@ export {
   buildQuantityPickerMessage,
   buildDropOutConfirmMessage,
   buildMemberNoticeMessage,
+  buildDropSettleResultPayload,
   buildDropEmbed,
   buildDropContainer,
   buildDropMessage,

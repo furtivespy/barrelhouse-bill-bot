@@ -9,10 +9,12 @@ import DropStore, {
   DropValidationError,
   LegacyDropError,
 } from "../src/db/drops.js";
+import { ERROR_ACCENT_COLOR, WARNING_ACCENT_COLOR } from "../src/util/discordV2.js";
 import { DropCloser } from "../src/util/dropCloser.js";
 import {
   MAX_MODAL_FIELD_ID,
   buildChangeMaxModal,
+  buildMaxChangeResultPayload,
   buildModListPayload,
   formatLastMaxChange,
   formatMaxChangeReply,
@@ -20,6 +22,7 @@ import {
   maxModalCustomId,
 } from "../src/util/dropMod.js";
 import {
+  DROP_EMBED_COLOR,
   buildDropContainer,
   buildDropEmbed,
   buildStoredDropMessage,
@@ -31,6 +34,7 @@ import {
 } from "../src/util/dropPost.js";
 import {
   dropPostButtons,
+  dropPostContainer,
   dropPostFooter,
   dropPostText,
   dropPostSelectMenus,
@@ -455,8 +459,12 @@ describe("/drop max command", () => {
       reply: { messageReference: "msg-drop", failIfNotExists: false },
     });
 
-    expect(privatePayload(interaction).content).toContain("raised from 1 to 3");
-    expect(privatePayload(interaction).content).toContain("Announcement posted.");
+    const reply = privatePayload(interaction);
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(dropPostContainer(reply).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(reply)).toContain("## Weller Antique 107");
+    expect(dropPostText(reply)).toContain("raised from 1 to 3");
+    expect(dropPostText(reply)).toContain("Announcement posted.");
 
     store.close();
   });
@@ -473,7 +481,10 @@ describe("/drop max command", () => {
     await command.execute(interaction);
     expect(store.getDrop(drop.id).maxPerPerson).toBe(2);
     expect(interaction.channelSends).toHaveLength(0);
-    expect(privatePayload(interaction).content).toContain("Announcement skipped.");
+    const reply = privatePayload(interaction);
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(dropPostContainer(reply).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(reply)).toContain("Announcement skipped.");
     expect(store.getLatestMaxChange(drop.id).after.announced).toBe(false);
 
     store.close();
@@ -511,7 +522,12 @@ describe("/drop max command", () => {
 
     await command.execute(interaction);
     expect(store.getDrop(drop.id).maxPerPerson).toBe(2);
-    expect(privatePayload(interaction).content).toContain("announcement post failed");
+    const reply = privatePayload(interaction);
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(dropPostContainer(reply).accent_color).toBe(WARNING_ACCENT_COLOR);
+    expect(dropPostContainer(reply).accent_color).not.toBe(DROP_EMBED_COLOR);
+    expect(dropPostContainer(reply).accent_color).not.toBe(ERROR_ACCENT_COLOR);
+    expect(dropPostText(reply)).toContain("announcement post failed");
     expect(store.getLatestMaxChange(drop.id).after.announced).toBe(false);
     expect(logger.errors).toHaveLength(1);
 
@@ -534,8 +550,17 @@ describe("/drop max command", () => {
     expect(store.getDrop(drop.id).maxPerPerson).toBe(1);
     expect(interaction.channelSends).toHaveLength(0);
     expect(store.getSignup(drop.id, "u-1").heldQty).toBe(3);
-    expect(privatePayload(interaction).content).toContain("<@u-1> (×3)");
-    expect(privatePayload(interaction).content).not.toContain("<@u-2>");
+    const reply = privatePayload(interaction);
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(dropPostContainer(reply).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(reply)).toContain("**Still holding more than 1** (1)");
+    expect(dropPostText(reply)).toContain("• <@u-1> (×3)");
+    expect(dropPostText(reply)).toContain("Nobody lost held bottles.");
+    expect(dropPostText(reply)).not.toContain("<@u-2>");
+    const separators = dropPostContainer(reply).components.filter(
+      (comp) => comp.type === ComponentType.Separator
+    );
+    expect(separators).toHaveLength(2);
 
     // u-1's Change quantity picker now offers only 1 (+ 0 — Drop out)
     const qtyClick = makeInteraction({
@@ -568,12 +593,15 @@ describe("/drop max command", () => {
 
     const same = makeInteraction({ subcommand: "max", values: { value: 2 } });
     await command.execute(same);
-    expect(privatePayload(same).content).toBe("Max is already 2.");
+    expect(isValidDropV2Payload(privatePayload(same))).toBe(true);
+    expect(dropPostText(privatePayload(same))).toContain("Max is already 2.");
 
     store.setDropStatus(drop.id, "closed");
     const locked = makeInteraction({ subcommand: "max", values: { value: 3 } });
     await command.execute(locked);
-    expect(privatePayload(locked).content).toBe("This drop is locked.");
+    expect(isValidDropV2Payload(privatePayload(locked))).toBe(true);
+    expect(dropPostContainer(privatePayload(locked)).accent_color).toBe(ERROR_ACCENT_COLOR);
+    expect(dropPostText(privatePayload(locked))).toContain("This drop is locked.");
 
     const legacy = store.createDrop(sampleDrop({ id: "legacy-2", maxPerPerson: null }));
     const legacyCall = makeInteraction({
@@ -581,7 +609,9 @@ describe("/drop max command", () => {
       values: { drop: legacy.id, value: 2 },
     });
     await command.execute(legacyCall);
-    expect(privatePayload(legacyCall).content).toMatch(/legacy drop/i);
+    expect(isValidDropV2Payload(privatePayload(legacyCall))).toBe(true);
+    expect(dropPostContainer(privatePayload(legacyCall)).accent_color).toBe(ERROR_ACCENT_COLOR);
+    expect(dropPostText(privatePayload(legacyCall))).toMatch(/legacy drop/i);
 
     store.close();
   });
@@ -639,7 +669,8 @@ describe("/drop list Change max button, modal, and audit display", () => {
     await command.modal(modalSubmit);
     expect(store.getDrop(drop.id).maxPerPerson).toBe(3);
     expect(modalSubmit.channelSends).toHaveLength(1);
-    expect(privatePayload(modalSubmit).content).toContain("raised from 2 to 3");
+    expect(isValidDropV2Payload(privatePayload(modalSubmit))).toBe(true);
+    expect(dropPostText(privatePayload(modalSubmit))).toContain("raised from 2 to 3");
 
     // Invalid modal input is refused without mentioning "or omitted"
     const badModal = makeInteraction({
@@ -656,7 +687,9 @@ describe("/drop list Change max button, modal, and audit display", () => {
     store.setDropStatus(drop.id, "closed");
     const lockedBtn = makeInteraction({ customId: maxButtonCustomId(drop.id) });
     await command.button(lockedBtn);
-    expect(privatePayload(lockedBtn).content).toBe("This drop is locked.");
+    expect(isValidDropV2Payload(privatePayload(lockedBtn))).toBe(true);
+    expect(isEphemeralPayload(privatePayload(lockedBtn))).toBe(true);
+    expect(dropPostText(privatePayload(lockedBtn))).toContain("This drop is locked.");
 
     store.close();
   });
@@ -739,6 +772,34 @@ describe("/drop list Change max button, modal, and audit display", () => {
     expect(reply).toContain("more. Nobody lost held bottles.");
   });
 
+  test("buildMaxChangeResultPayload stays within V2 limits for large over-max lists and warns on post update failure", () => {
+    const holders = Array.from({ length: 250 }, (_, i) => ({
+      userId: `1000000000000000${String(i).padStart(3, "0")}`,
+      heldQty: 3,
+    }));
+    const payload = buildMaxChangeResultPayload(
+      {
+        changed: true,
+        direction: "lower",
+        previousMax: 3,
+        newMax: 1,
+        drop: { bottleName: "Weller Antique 107" },
+        heldAboveNewMax: holders,
+      },
+      { postUpdated: false }
+    );
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    expect(dropPostContainer(payload).accent_color).toBe(WARNING_ACCENT_COLOR);
+    const text = dropPostText(payload);
+    expect(text.length).toBeLessThanOrEqual(4000);
+    expect(text).toContain("The drop post could not be updated.");
+    expect(text).toContain("**Still holding more than 1** (250)");
+    expect(text).toContain("… and");
+    expect(text).toContain("Nobody lost held bottles.");
+    // Whole-line truncation never splits a Discord mention mid-tag
+    expect(text).not.toMatch(/<@\d*$/);
+  });
+
   test("formatLastMaxChange formats raises and lowers cleanly", () => {
     const line = formatLastMaxChange({
       kind: "max_change",
@@ -775,7 +836,9 @@ describe("Locking wording, leftovers, and auto-close audit", () => {
     const closeCall = makeInteraction({ subcommand: "close" });
     await command.execute(closeCall);
 
-    expect(privatePayload(closeCall).content).toBe("Drop locked. Final allocated list posted.");
+    const closeReply = privatePayload(closeCall);
+    expect(isValidDropV2Payload(closeReply)).toBe(true);
+    expect(dropPostText(closeReply)).toContain("Drop locked. Final allocated list posted.");
     const closeEdit = closeCall.channelEdits[0].payload;
     expect(isValidDropV2Payload(closeEdit)).toBe(true);
     expect(dropPostFooter(closeEdit)).toBe("Locked");

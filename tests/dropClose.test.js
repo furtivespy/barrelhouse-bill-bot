@@ -7,11 +7,18 @@ import Drop from "../src/commands/slash/drop.js";
 import DropStore from "../src/db/drops.js";
 import Ready from "../src/events/ready.js";
 import { DropCloser, MAX_TIMEOUT_MS } from "../src/util/dropCloser.js";
+import { ERROR_ACCENT_COLOR, WARNING_ACCENT_COLOR } from "../src/util/discordV2.js";
 import { saveImageBuffer } from "../src/util/dropImages.js";
-import { formatDropSettleReply, inButtonCustomId } from "../src/util/dropPost.js";
+import {
+  DROP_EMBED_COLOR,
+  buildDropSettleResultPayload,
+  formatDropSettleReply,
+  inButtonCustomId,
+} from "../src/util/dropPost.js";
 import { wizPublishCustomId } from "../src/util/dropWizard.js";
 import {
   dropPostButtons,
+  dropPostContainer,
   dropPostFooter,
   dropPostText,
   isValidDropV2Payload,
@@ -262,9 +269,12 @@ describe("/drop close and /drop cancel", () => {
 
     expect(result.drop.status).toBe("closed");
     expect(store.getDrop("drop-1").status).toBe("closed");
-    expect(privatePayload(interaction)).toEqual({
-      content: "Drop locked. Final allocated list posted.",
-    });
+    const reply = privatePayload(interaction);
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(dropPostContainer(reply).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(reply)).toContain("## EH Taylor Small Batch");
+    expect(dropPostText(reply)).toContain("Drop locked. Final allocated list posted.");
+    expect(dropPostFooter(reply)).toBe("Locked");
     expect(interaction.channelEdits).toHaveLength(1);
     expect(interaction.channelEdits[0].messageId).toBe("msg-drop");
     const editPayload = interaction.channelEdits[0].payload;
@@ -287,7 +297,12 @@ describe("/drop close and /drop cancel", () => {
     const result = await command.execute(interaction);
 
     expect(result.drop.status).toBe("canceled");
-    expect(privatePayload(interaction)).toEqual({ content: "Drop canceled." });
+    const reply = privatePayload(interaction);
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(dropPostContainer(reply).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(reply)).toContain("## EH Taylor Small Batch");
+    expect(dropPostText(reply)).toContain("Drop canceled.");
+    expect(dropPostFooter(reply)).toBe("Canceled");
     const editPayload = interaction.channelEdits[0].payload;
     expect(isValidDropV2Payload(editPayload)).toBe(true);
     expect(dropPostFooter(editPayload)).toBe("Canceled");
@@ -304,11 +319,13 @@ describe("/drop close and /drop cancel", () => {
     await command.execute(commandInteraction({ subcommand: "close" }));
     const closedAgain = commandInteraction({ subcommand: "close" });
     await command.execute(closedAgain);
-    expect(privatePayload(closedAgain)).toEqual({ content: "That drop is already locked." });
+    expect(isValidDropV2Payload(privatePayload(closedAgain))).toBe(true);
+    expect(dropPostText(privatePayload(closedAgain))).toContain("That drop is already locked.");
 
     const cancelClosed = commandInteraction({ subcommand: "cancel" });
     await command.execute(cancelClosed);
-    expect(privatePayload(cancelClosed)).toEqual({ content: "That drop is already locked." });
+    expect(isValidDropV2Payload(privatePayload(cancelClosed))).toBe(true);
+    expect(dropPostText(privatePayload(cancelClosed))).toContain("That drop is already locked.");
 
     const other = seedOpenDrop(store, { id: "drop-2", bottleName: "Blanton's", messageId: "msg-2" });
     await command.execute(
@@ -319,14 +336,16 @@ describe("/drop close and /drop cancel", () => {
       values: { drop: other.id },
     });
     await command.execute(cancelAgain);
-    expect(privatePayload(cancelAgain)).toEqual({ content: "That drop is already canceled." });
+    expect(isValidDropV2Payload(privatePayload(cancelAgain))).toBe(true);
+    expect(dropPostText(privatePayload(cancelAgain))).toContain("That drop is already canceled.");
 
     const closeCanceled = commandInteraction({
       subcommand: "close",
       values: { drop: other.id },
     });
     await command.execute(closeCanceled);
-    expect(privatePayload(closeCanceled)).toEqual({ content: "That drop was canceled." });
+    expect(isValidDropV2Payload(privatePayload(closeCanceled))).toBe(true);
+    expect(dropPostText(privatePayload(closeCanceled))).toContain("That drop was canceled.");
     store.close();
   });
 
@@ -436,9 +455,14 @@ describe("/drop close and /drop cancel", () => {
     await command.execute(interaction);
 
     expect(store.getDrop("drop-1").status).toBe("closed");
-    expect(privatePayload(interaction)).toEqual({
-      content: "Drop locked, but the post could not be updated. Try /drop close again.",
-    });
+    const reply = privatePayload(interaction);
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(dropPostContainer(reply).accent_color).toBe(WARNING_ACCENT_COLOR);
+    expect(dropPostContainer(reply).accent_color).not.toBe(DROP_EMBED_COLOR);
+    expect(dropPostContainer(reply).accent_color).not.toBe(ERROR_ACCENT_COLOR);
+    expect(dropPostText(reply)).toContain(
+      "Drop locked, but the post could not be updated. Try /drop close again."
+    );
     store.close();
   });
 
@@ -464,12 +488,43 @@ describe("/drop close and /drop cancel", () => {
     const retry = commandInteraction({ subcommand: "close" });
     await command.execute(retry);
 
-    expect(privatePayload(retry)).toEqual({ content: "That drop is already locked." });
+    const retryReply = privatePayload(retry);
+    expect(isValidDropV2Payload(retryReply)).toBe(true);
+    expect(dropPostContainer(retryReply).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(retryReply)).toContain("That drop is already locked.");
     expect(retry.channelEdits).toHaveLength(1);
     expect(isValidDropV2Payload(retry.channelEdits[0].payload)).toBe(true);
     expect(dropPostFooter(retry.channelEdits[0].payload)).toBe("Locked");
     expect(dropPostButtons(retry.channelEdits[0].payload)[0].disabled).toBe(true);
     store.close();
+  });
+
+  test("buildDropSettleResultPayload uses warning accent color when post update fails", () => {
+    const cancelFailed = buildDropSettleResultPayload({
+      drop: { bottleName: "Blanton's", status: "canceled" },
+      action: "cancel",
+      alreadySettled: false,
+      posted: false,
+      status: "canceled",
+    });
+    expect(isValidDropV2Payload(cancelFailed)).toBe(true);
+    expect(dropPostContainer(cancelFailed).accent_color).toBe(WARNING_ACCENT_COLOR);
+    expect(dropPostText(cancelFailed)).toContain(
+      "Drop canceled, but the post could not be updated. Try /drop cancel again."
+    );
+
+    const settledFailed = buildDropSettleResultPayload({
+      drop: { bottleName: "Blanton's", status: "closed" },
+      action: "cancel",
+      alreadySettled: true,
+      posted: false,
+      status: "closed",
+    });
+    expect(isValidDropV2Payload(settledFailed)).toBe(true);
+    expect(dropPostContainer(settledFailed).accent_color).toBe(WARNING_ACCENT_COLOR);
+    expect(dropPostText(settledFailed)).toContain(
+      "That drop is already locked. The post could not be updated."
+    );
   });
 
   test("In post update re-reads the drop so a close is not overwritten with Open", async () => {

@@ -1,10 +1,12 @@
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   CollapsibleBuilder,
   CollapsibleItemBuilder,
   ContainerBuilder,
+  FileBuilder,
   LabelBuilder,
   MessageFlags,
   ModalBuilder,
@@ -21,6 +23,7 @@ import {
   MAX_COLLAPSIBLE_LABEL,
   MAX_V2_TEXT_CHARS,
   PERMISSION_ACCENT_COLOR,
+  WARNING_ACCENT_COLOR,
   buildNoticeV2Payload,
   truncateLines,
   truncateText,
@@ -814,6 +817,200 @@ function csvFilename(drop) {
   return `${slug}.csv`;
 }
 
+function resolveModDropTitle(drop, fallback = "Bottle Drop") {
+  const trimmed = typeof drop?.bottleName === "string" ? drop.bottleName.trim() : "";
+  return truncateText(trimmed || fallback, 256);
+}
+
+function buildMaxChangeResultPayload(
+  result,
+  { announced = false, announceFailed = false, postUpdated = true } = {}
+) {
+  const title = resolveModDropTitle(result?.drop, "Max per person");
+  const headerText = `## ${title}`;
+  const hasWarning = Boolean(result?.changed && (announceFailed || !postUpdated));
+
+  const container = new ContainerBuilder()
+    .setAccentColor(hasWarning ? WARNING_ACCENT_COLOR : DROP_EMBED_COLOR)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText));
+
+  if (!result?.changed) {
+    container
+      .addSeparatorComponents(
+        new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+      )
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(`Max is already ${result.newMax}.`)
+      );
+    return {
+      flags: MessageFlags.IsComponentsV2,
+      components: [container],
+      allowedMentions: { parse: [] },
+    };
+  }
+
+  if (result.direction === "raise") {
+    const lines = [
+      `Max per person raised from ${result.previousMax} to ${result.newMax}.`,
+    ];
+    if (announceFailed) {
+      lines.push("The max change was saved, but the announcement post failed.");
+    } else if (announced) {
+      lines.push("Announcement posted.");
+    } else {
+      lines.push("Announcement skipped.");
+    }
+    if (!postUpdated) {
+      lines.push("The drop post could not be updated.");
+    }
+    const bodyBudget = Math.max(0, MAX_V2_TEXT_CHARS - headerText.length);
+    container
+      .addSeparatorComponents(
+        new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+      )
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(truncateText(lines.join("\n"), bodyBudget))
+      );
+    return {
+      flags: MessageFlags.IsComponentsV2,
+      components: [container],
+      allowedMentions: { parse: [] },
+    };
+  }
+
+  const summaryLines = [
+    `Max per person lowered from ${result.previousMax} to ${result.newMax}.`,
+  ];
+  if (!postUpdated) {
+    summaryLines.push("The drop post could not be updated.");
+  }
+  const summaryText = summaryLines.join("\n");
+  const holders = Array.isArray(result.heldAboveNewMax) ? result.heldAboveNewMax : [];
+  const footerText =
+    holders.length > 0
+      ? "-# Nobody lost held bottles."
+      : `-# No members hold more than ${result.newMax}.`;
+
+  container
+    .addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    )
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(summaryText));
+
+  if (holders.length > 0) {
+    const sectionPrefix = `**Still holding more than ${result.newMax}** (${holders.length})\n`;
+    const holderLines = holders.map((row) => `• ${mention(row.userId)} (×${row.heldQty})`);
+    const reservedChars =
+      headerText.length + summaryText.length + sectionPrefix.length + footerText.length;
+    const budget = Math.max(0, MAX_V2_TEXT_CHARS - reservedChars);
+    const fitted = truncateLines(holderLines, budget);
+    const sectionText = fitted ? `${sectionPrefix}${fitted}` : sectionPrefix.trimEnd();
+    container
+      .addSeparatorComponents(
+        new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+      )
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(sectionText));
+  }
+
+  container.addTextDisplayComponents(new TextDisplayBuilder().setContent(footerText));
+
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
+function buildRemoveResultPayload(result, { postUpdated = true } = {}) {
+  const title = resolveModDropTitle(result?.drop);
+  const headerText = `## ${title}`;
+  const hasWarning = Boolean(!result?.alreadyRemoved && !postUpdated);
+  const statusText = result?.drop?.status ? `-# ${formatDropStatus(result.drop.status)}` : null;
+
+  const lines = [formatRemoveReply(result)];
+  if (hasWarning) {
+    lines.push("The drop post could not be updated.");
+  }
+
+  const reservedChars = headerText.length + (statusText ? statusText.length : 0);
+  const bodyBudget = Math.max(0, MAX_V2_TEXT_CHARS - reservedChars);
+  const bodyText = truncateText(lines.join("\n"), bodyBudget);
+
+  const container = new ContainerBuilder()
+    .setAccentColor(hasWarning ? WARNING_ACCENT_COLOR : DROP_EMBED_COLOR)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText))
+    .addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    )
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(bodyText));
+
+  if (statusText) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(statusText));
+  }
+
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
+function buildPickupResultPayload(drop, signup) {
+  const title = resolveModDropTitle(drop);
+  const headerText = `## ${title}`;
+  const statusText = drop?.status ? `-# ${formatDropStatus(drop.status)}` : null;
+  const reservedChars = headerText.length + (statusText ? statusText.length : 0);
+  const bodyBudget = Math.max(0, MAX_V2_TEXT_CHARS - reservedChars);
+  const bodyText = truncateText(formatPickupReply(signup), bodyBudget);
+
+  const container = new ContainerBuilder()
+    .setAccentColor(DROP_EMBED_COLOR)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText))
+    .addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    )
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(bodyText));
+
+  if (statusText) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(statusText));
+  }
+
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
+function buildExportResultPayload(drop, signups = []) {
+  const title = resolveModDropTitle(drop);
+  const { allocated, waitlist, removed } = rosterSections(signups);
+  const csv = buildSignupCsv(signups);
+  const filename = csvFilename(drop);
+  const attachment = new AttachmentBuilder(Buffer.from(csv, "utf8"), { name: filename });
+  const headerText = `## ${title}\n**CSV export** — ${allocated.length} allocated · ${waitlist.length} waitlisted · ${removed.length} removed`;
+  const statusText = drop?.status ? `-# ${formatDropStatus(drop.status)}` : null;
+
+  const container = new ContainerBuilder()
+    .setAccentColor(DROP_EMBED_COLOR)
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText))
+    .addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    )
+    .addFileComponents(new FileBuilder().setURL(`attachment://${filename}`));
+
+  if (statusText) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(statusText));
+  }
+
+  return {
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    files: [attachment],
+    allowedMentions: { parse: [] },
+  };
+}
+
 function formatRemoveReply(result) {
   if (result?.alreadyRemoved) {
     return `${mention(result.signup.userId)} is already off the list.`;
@@ -875,7 +1072,11 @@ export {
   buildChangeMaxButton,
   buildChangeMaxModal,
   buildDropManageDeniedPayload,
+  buildExportResultPayload,
+  buildMaxChangeResultPayload,
   buildModListPayload,
+  buildPickupResultPayload,
+  buildRemoveResultPayload,
   buildSignupCsv,
   csvFilename,
   dropAutocompleteChoices,

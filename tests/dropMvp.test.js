@@ -702,7 +702,9 @@ describe("MVP mod role and drop channel integration", () => {
         roleIds: ["role-drop-mod"],
       });
       await routeInteraction(harness.client, remove);
-      expect(lastPrivateReply(remove).content).toBe(
+      const removeReply = lastPrivateReply(remove);
+      expect(isValidDropV2Payload(removeReply)).toBe(true);
+      expect(dropPostText(removeReply)).toContain(
         "Removed <@user-1> from the list. <@user-3> moved up from the waitlist."
       );
       expect(remove.defers[0]?.flags).toBe(MessageFlags.Ephemeral);
@@ -717,7 +719,9 @@ describe("MVP mod role and drop channel integration", () => {
         roleIds: ["role-drop-mod"],
       });
       await routeInteraction(harness.client, close);
-      expect(lastPrivateReply(close).content).toBe("Drop locked. Final allocated list posted.");
+      const closeReply = lastPrivateReply(close);
+      expect(isValidDropV2Payload(closeReply)).toBe(true);
+      expect(dropPostText(closeReply)).toContain("Drop locked. Final allocated list posted.");
 
       const dropChannel = harness.channels.get("ch-drops");
       const finalEdit = dropChannel.edits.at(-1).payload;
