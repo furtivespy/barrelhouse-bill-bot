@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import {
-  AttachmentBuilder,
   InteractionContextType,
   SlashCommandBuilder,
   MessageFlags,
@@ -31,13 +30,13 @@ import {
   MAX_MODAL_FIELD_ID,
   buildChangeMaxModal,
   buildDropManageDeniedPayload,
+  buildExportResultPayload,
+  buildMaxChangeResultPayload,
   buildModListPayload,
-  buildSignupCsv,
-  csvFilename,
+  buildPickupResultPayload,
+  buildRemoveResultPayload,
   dropAutocompleteChoices,
-  formatMaxChangeReply,
   formatPickupReply,
-  formatRemoveReply,
   hasDropManagePermission,
   parseListPageButtonCustomId,
   parseMaxButtonCustomId,
@@ -54,13 +53,13 @@ import {
   DropCreateValidationError,
   buildDropMessage,
   buildDropOutConfirmMessage,
+  buildDropSettleResultPayload,
   buildJoinReplyMessage,
   buildMemberNoticeMessage,
   buildQuantityPickerMessage,
   buildStoredDropMessage,
   editDropPost,
   formatDropClosedReply,
-  formatDropPostUpdateReply,
   formatDropSettleReply,
   formatMaxRaiseAnnouncement,
   hasAnyCreateOption,
@@ -694,7 +693,15 @@ class Drop extends SlashCommand {
       });
     } catch (error) {
       if (error instanceof DropNotOpenError) {
-        await replyPrivately(interaction, formatDropClosedReply(error.dropStatus));
+        await replyPrivately(
+          interaction,
+          null,
+          buildNoticeV2Payload({
+            title: "Drop error",
+            message: formatDropClosedReply(error.dropStatus),
+            accentColor: ERROR_ACCENT_COLOR,
+          })
+        );
         return;
       }
       if (
@@ -702,14 +709,22 @@ class Drop extends SlashCommand {
         error instanceof DropValidationError ||
         error instanceof DropNotFoundError
       ) {
-        await replyPrivately(interaction, error.message);
+        await replyPrivately(
+          interaction,
+          null,
+          buildNoticeV2Payload({
+            title: "Drop error",
+            message: error.message,
+            accentColor: ERROR_ACCENT_COLOR,
+          })
+        );
         return;
       }
       throw error;
     }
 
     if (!result.changed) {
-      await replyPrivately(interaction, formatMaxChangeReply(result));
+      await replyPrivately(interaction, null, buildMaxChangeResultPayload(result));
       return result;
     }
 
@@ -764,7 +779,8 @@ class Drop extends SlashCommand {
 
     await replyPrivately(
       interaction,
-      formatMaxChangeReply(result, { announced, announceFailed, postUpdated })
+      null,
+      buildMaxChangeResultPayload(result, { announced, announceFailed, postUpdated })
     );
     return result;
   }
@@ -794,7 +810,7 @@ class Drop extends SlashCommand {
     }
   }
 
-  async executeSettle(interaction, { action, status, successMessage }) {
+  async executeSettle(interaction, { action, status }) {
     if (await this.denyUnlessDropManager(interaction)) {
       return;
     }
@@ -813,10 +829,16 @@ class Drop extends SlashCommand {
       } catch (error) {
         if (error instanceof DropAlreadySettledError) {
           const posted = await this.updatePostedDrop(interaction, drop);
-          const settle = formatDropSettleReply(action, error.dropStatus);
           await replyPrivately(
             interaction,
-            posted ? settle : `${settle} The post could not be updated.`
+            null,
+            buildDropSettleResultPayload({
+              drop,
+              action,
+              alreadySettled: true,
+              posted,
+              status: error.dropStatus,
+            })
           );
           return;
         }
@@ -826,12 +848,14 @@ class Drop extends SlashCommand {
       const posted = await this.updatePostedDrop(interaction, result.drop);
       await replyPrivately(
         interaction,
-        formatDropPostUpdateReply({
+        null,
+        buildDropSettleResultPayload({
+          drop: result.drop,
           action,
           alreadySettled: result.alreadySettled,
           posted,
           status: result.drop.status,
-        }) || successMessage
+        })
       );
       return result;
     } catch (error) {
@@ -848,7 +872,6 @@ class Drop extends SlashCommand {
     return this.executeSettle(interaction, {
       action: "close",
       status: "closed",
-      successMessage: "Drop locked. Final allocated list posted.",
     });
   }
 
@@ -856,7 +879,6 @@ class Drop extends SlashCommand {
     return this.executeSettle(interaction, {
       action: "cancel",
       status: "canceled",
-      successMessage: "Drop canceled.",
     });
   }
 
@@ -890,11 +912,27 @@ class Drop extends SlashCommand {
 
     const target = interaction.options?.getUser?.("user");
     if (!target?.id) {
-      await replyPrivately(interaction, "Choose a user to remove.");
+      await replyPrivately(
+        interaction,
+        null,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "Choose a user to remove.",
+          accentColor: ERROR_ACCENT_COLOR,
+        })
+      );
       return;
     }
     if (!interaction.user?.id) {
-      await replyPrivately(interaction, "Could not determine who is removing this person.");
+      await replyPrivately(
+        interaction,
+        null,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "Could not determine who is removing this person.",
+          accentColor: ERROR_ACCENT_COLOR,
+        })
+      );
       return;
     }
 
@@ -904,8 +942,8 @@ class Drop extends SlashCommand {
       const store = this.requireDropStore();
       const drop = this.resolveCommandDrop(interaction);
       const result = store.removeSignup(drop.id, target.id, { removedBy: interaction.user.id });
-      await replyPrivately(interaction, formatRemoveReply(result));
-      await this.updatePostedDrop(interaction, result.drop);
+      const postUpdated = await this.updatePostedDrop(interaction, result.drop);
+      await replyPrivately(interaction, null, buildRemoveResultPayload(result, { postUpdated }));
       return result;
     } catch (error) {
       const errorPayload = buildDropCommandErrorPayload(error);
@@ -925,7 +963,15 @@ class Drop extends SlashCommand {
     const target = interaction.options?.getUser?.("user");
     const status = interaction.options?.getString?.("status");
     if (!target?.id) {
-      await replyPrivately(interaction, "Choose a user to mark.");
+      await replyPrivately(
+        interaction,
+        null,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "Choose a user to mark.",
+          accentColor: ERROR_ACCENT_COLOR,
+        })
+      );
       return;
     }
 
@@ -935,7 +981,7 @@ class Drop extends SlashCommand {
       const store = this.requireDropStore();
       const drop = this.resolveCommandDrop(interaction);
       const result = store.setPickupStatus(drop.id, target.id, status);
-      await replyPrivately(interaction, formatPickupReply(result.signup));
+      await replyPrivately(interaction, null, buildPickupResultPayload(result.drop, result.signup));
       return result;
     } catch (error) {
       const errorPayload = buildDropCommandErrorPayload(error);
@@ -955,9 +1001,11 @@ class Drop extends SlashCommand {
     try {
       const store = this.requireDropStore();
       const drop = this.resolveCommandDrop(interaction);
-      const csv = buildSignupCsv(store.listSignups(drop.id));
-      const file = new AttachmentBuilder(Buffer.from(csv, "utf8"), { name: csvFilename(drop) });
-      await replyPrivately(interaction, `CSV for ${drop.bottleName}.`, { files: [file] });
+      await replyPrivately(
+        interaction,
+        null,
+        buildExportResultPayload(drop, store.listSignups(drop.id))
+      );
       return drop;
     } catch (error) {
       const errorPayload = buildDropCommandErrorPayload(error);
@@ -1883,29 +1931,77 @@ class Drop extends SlashCommand {
 
     const store = this.client?.drops;
     if (!store || typeof store.getDrop !== "function") {
-      await replyPrivately(interaction, "Drop storage is not available.");
+      await replyPrivately(
+        interaction,
+        null,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "Drop storage is not available.",
+          accentColor: ERROR_ACCENT_COLOR,
+        })
+      );
       return;
     }
 
     const drop = store.getDrop(dropId);
     if (!drop) {
-      await replyPrivately(interaction, "That drop could not be found.");
+      await replyPrivately(
+        interaction,
+        null,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "That drop could not be found.",
+          accentColor: ERROR_ACCENT_COLOR,
+        })
+      );
       return;
     }
     if (drop.guildId !== interaction.guildId) {
-      await replyPrivately(interaction, "That drop is not in this server.");
+      await replyPrivately(
+        interaction,
+        null,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "That drop is not in this server.",
+          accentColor: ERROR_ACCENT_COLOR,
+        })
+      );
       return;
     }
     if (!isDropOpen(drop)) {
-      await replyPrivately(interaction, formatDropClosedReply(drop.status));
+      await replyPrivately(
+        interaction,
+        null,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: formatDropClosedReply(drop.status),
+          accentColor: ERROR_ACCENT_COLOR,
+        })
+      );
       return;
     }
     if (drop.maxPerPerson == null) {
-      await replyPrivately(interaction, new LegacyDropError().message);
+      await replyPrivately(
+        interaction,
+        null,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: new LegacyDropError().message,
+          accentColor: ERROR_ACCENT_COLOR,
+        })
+      );
       return;
     }
     if (typeof interaction.showModal !== "function") {
-      await replyPrivately(interaction, "Use `/drop max` to change the max per person.");
+      await replyPrivately(
+        interaction,
+        null,
+        buildNoticeV2Payload({
+          title: "Drop error",
+          message: "Use `/drop max` to change the max per person.",
+          accentColor: ERROR_ACCENT_COLOR,
+        })
+      );
       return;
     }
 
@@ -1981,11 +2077,27 @@ class Drop extends SlashCommand {
       const store = this.requireDropStore();
       const drop = store.getDrop(dropId);
       if (!drop) {
-        await replyPrivately(interaction, "That drop could not be found.");
+        await replyPrivately(
+          interaction,
+          null,
+          buildNoticeV2Payload({
+            title: "Drop error",
+            message: "That drop could not be found.",
+            accentColor: ERROR_ACCENT_COLOR,
+          })
+        );
         return;
       }
       if (drop.guildId !== interaction.guildId) {
-        await replyPrivately(interaction, "That drop is not in this server.");
+        await replyPrivately(
+          interaction,
+          null,
+          buildNoticeV2Payload({
+            title: "Drop error",
+            message: "That drop is not in this server.",
+            accentColor: ERROR_ACCENT_COLOR,
+          })
+        );
         return;
       }
       let rawValue = "";

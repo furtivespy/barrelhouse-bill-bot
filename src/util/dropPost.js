@@ -29,6 +29,7 @@ import {
   MAX_COLLAPSIBLE_DESCRIPTION,
   MAX_COLLAPSIBLE_LABEL,
   MAX_V2_TEXT_CHARS,
+  WARNING_ACCENT_COLOR,
   truncateText,
 } from "./discordV2.js";
 import { buildDropImageAttachment } from "./dropImages.js";
@@ -710,6 +711,29 @@ function buildMemberNoticeMessage({ drop = null, title = null, message = "" } = 
   });
 }
 
+function buildDropSettleResultPayload({
+  drop = null,
+  action,
+  alreadySettled = false,
+  posted = true,
+  status = null,
+} = {}) {
+  const effectiveStatus =
+    status ?? drop?.status ?? (action === "cancel" ? "canceled" : "closed");
+  const body = formatDropPostUpdateReply({
+    action,
+    alreadySettled,
+    posted,
+    status: effectiveStatus,
+  });
+  return buildMemberReplyMessage({
+    title: resolveBottleTitle(drop),
+    body,
+    footer: formatDropStatus(effectiveStatus),
+    accentColor: posted ? DROP_EMBED_COLOR : WARNING_ACCENT_COLOR,
+  });
+}
+
 function dropAccentColor(status) {
   if (status === "closed") return DROP_LOCKED_COLOR;
   if (status === "canceled") return DROP_CANCELED_COLOR;
@@ -1041,6 +1065,7 @@ export {
   buildQuantityPickerMessage,
   buildDropOutConfirmMessage,
   buildMemberNoticeMessage,
+  buildDropSettleResultPayload,
   buildDropEmbed,
   buildDropContainer,
   buildDropMessage,

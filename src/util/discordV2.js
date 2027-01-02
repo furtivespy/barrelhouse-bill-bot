@@ -12,6 +12,7 @@ const MAX_COLLAPSIBLE_LABEL = 100;
 const MAX_COLLAPSIBLE_DESCRIPTION = 100;
 const ERROR_ACCENT_COLOR = 0xed4245;
 const PERMISSION_ACCENT_COLOR = 0xe67e22;
+const WARNING_ACCENT_COLOR = 0xf0b232;
 
 function truncateText(text, maxLength) {
   const str = String(text ?? "");
@@ -297,6 +298,7 @@ export {
   MAX_COLLAPSIBLE_DESCRIPTION,
   ERROR_ACCENT_COLOR,
   PERMISSION_ACCENT_COLOR,
+  WARNING_ACCENT_COLOR,
   truncateText,
   truncateLines,
   allocateTextBudgets,

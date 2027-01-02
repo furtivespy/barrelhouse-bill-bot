@@ -9,7 +9,10 @@ import {
   DROP_MANAGE_DENIED,
   SIGNUP_CSV_HEADERS,
   buildDropManageDeniedPayload,
+  buildExportResultPayload,
   buildModListPayload,
+  buildPickupResultPayload,
+  buildRemoveResultPayload,
   buildSignupCsv,
   csvFilename,
   dropAutocompleteChoices,
@@ -24,10 +27,11 @@ import {
   resolveModDrop,
   rosterSections,
 } from "../src/util/dropMod.js";
-import { walkV2Components } from "../src/util/discordV2.js";
-import { inButtonCustomId } from "../src/util/dropPost.js";
+import { WARNING_ACCENT_COLOR, walkV2Components } from "../src/util/discordV2.js";
+import { DROP_EMBED_COLOR, inButtonCustomId } from "../src/util/dropPost.js";
 import {
   dropPostButtons,
+  dropPostContainer,
   dropPostFooter,
   dropPostText,
   isEphemeralPayload,
@@ -650,7 +654,11 @@ describe("/drop list, remove, pickup, export", () => {
       removedBy: "mod-1",
     });
     expect(result.signup.removedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-    expect(privatePayload(interaction).content).toBe("Removed <@user-3> from the list.");
+    const reply = privatePayload(interaction);
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(dropPostContainer(reply).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(reply)).toContain("## EH Taylor Small Batch");
+    expect(dropPostText(reply)).toContain("Removed <@user-3> from the list.");
     expect(store.listSignups("drop-1", { status: "allocated" })).toHaveLength(2);
     store.close();
   });
@@ -673,10 +681,44 @@ describe("/drop list, remove, pickup, export", () => {
       removedBy: "mod-1",
     });
     expect(store.getSignup("drop-1", "user-3").status).toBe("allocated");
-    expect(privatePayload(interaction).content).toBe(
+    const reply = privatePayload(interaction);
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(dropPostContainer(reply).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(reply)).toContain(
       "Removed <@user-1> from the list. <@user-3> moved up from the waitlist."
     );
     expect(interaction.channelEdits[0].messageId).toBe("msg-drop");
+    store.close();
+  });
+
+  test("remove warns with warning accent color when the public post fails to update", async () => {
+    const store = memoryDrops();
+    seedLimitedDrop(store);
+    const command = new Drop(dropClient(store));
+    const interaction = commandInteraction({
+      subcommand: "remove",
+      values: { user: { id: "user-1" } },
+      extras: {
+        channel: {
+          messages: {
+            edit: async () => {
+              throw new Error("Missing Permissions");
+            },
+          },
+        },
+      },
+    });
+
+    await command.execute(interaction);
+
+    expect(store.getSignup("drop-1", "user-1").status).toBe("removed");
+    const reply = privatePayload(interaction);
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(dropPostContainer(reply).accent_color).toBe(WARNING_ACCENT_COLOR);
+    expect(dropPostText(reply)).toContain(
+      "Removed <@user-1> from the list. <@user-3> moved up from the waitlist."
+    );
+    expect(dropPostText(reply)).toContain("The drop post could not be updated.");
     store.close();
   });
 
@@ -760,7 +802,10 @@ describe("/drop list, remove, pickup, export", () => {
     await command.execute(picked);
     expect(picked.defers[0]).toEqual({ flags: MessageFlags.Ephemeral });
     expect(store.getSignup("drop-1", "user-1").pickupStatus).toBe("picked_up");
-    expect(privatePayload(picked).content).toBe("Marked <@user-1> as picked up.");
+    const pickedReply = privatePayload(picked);
+    expect(isValidDropV2Payload(pickedReply)).toBe(true);
+    expect(dropPostContainer(pickedReply).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(pickedReply)).toContain("Marked <@user-1> as picked up.");
 
     const noShow = commandInteraction({
       subcommand: "pickup",
@@ -768,7 +813,10 @@ describe("/drop list, remove, pickup, export", () => {
     });
     await command.execute(noShow);
     expect(store.getSignup("drop-1", "user-2").pickupStatus).toBe("no_show");
-    expect(privatePayload(noShow).content).toBe("Marked <@user-2> as a no-show.");
+    const noShowReply = privatePayload(noShow);
+    expect(isValidDropV2Payload(noShowReply)).toBe(true);
+    expect(dropPostContainer(noShowReply).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(noShowReply)).toContain("Marked <@user-2> as a no-show.");
 
     const waitlisted = commandInteraction({
       subcommand: "pickup",
@@ -1041,7 +1089,17 @@ describe("/drop list, remove, pickup, export", () => {
     await command.execute(interaction);
 
     const payload = privatePayload(interaction);
-    expect(payload.flags).toBe(MessageFlags.Ephemeral);
+    expect(isValidDropV2Payload(payload)).toBe(true);
+    expect(isEphemeralPayload(payload)).toBe(true);
+    expect(dropPostContainer(payload).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(payload)).toContain("## EH Taylor Small Batch");
+    expect(dropPostText(payload)).toContain("2 allocated · 0 waitlisted · 1 removed");
+    const fileComponents = [];
+    walkV2Components(payload.components, (comp) => {
+      if (comp.type === ComponentType.File) fileComponents.push(comp);
+    });
+    expect(fileComponents).toHaveLength(1);
+    expect(fileComponents[0].file?.url).toBe("attachment://eh-taylor-small-batch.csv");
     expect(payload.files).toHaveLength(1);
     expect(payload.files[0].name).toBe("eh-taylor-small-batch.csv");
     const csv = Buffer.from(payload.files[0].attachment).toString("utf8");
@@ -1055,6 +1113,38 @@ describe("/drop list, remove, pickup, export", () => {
     );
     expect(csv).not.toContain("waitlist,");
     store.close();
+  });
+
+  test("V2 moderator result helpers respect limits and warning accent colors", () => {
+    const removeWarn = buildRemoveResultPayload(
+      {
+        alreadyRemoved: false,
+        drop: { bottleName: "Weller 12", status: "open" },
+        signup: { userId: "user-1" },
+        promoted: { userId: "user-2" },
+      },
+      { postUpdated: false }
+    );
+    expect(isValidDropV2Payload(removeWarn)).toBe(true);
+    expect(dropPostContainer(removeWarn).accent_color).toBe(WARNING_ACCENT_COLOR);
+    expect(dropPostText(removeWarn)).toContain("The drop post could not be updated.");
+
+    const pickupOk = buildPickupResultPayload(
+      { bottleName: "Weller 12", status: "closed" },
+      { userId: "user-1", pickupStatus: "pending" }
+    );
+    expect(isValidDropV2Payload(pickupOk)).toBe(true);
+    expect(dropPostContainer(pickupOk).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(pickupOk)).toContain("Marked <@user-1> as pending.");
+    expect(dropPostFooter(pickupOk)).toBe("Locked");
+
+    const exportPayload = buildExportResultPayload(
+      { bottleName: "Weller 12", status: "open" },
+      [{ userId: "user-1", status: "allocated", requestedQty: 2, heldQty: 2, pickupStatus: "pending" }]
+    );
+    expect(isValidDropV2Payload(exportPayload)).toBe(true);
+    expect(exportPayload.files).toHaveLength(1);
+    expect(exportPayload.files[0].name).toBe("weller-12.csv");
   });
 
   test("In presses still work without Manage Messages", async () => {
