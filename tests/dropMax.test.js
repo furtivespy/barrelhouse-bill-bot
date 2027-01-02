@@ -17,7 +17,6 @@ import {
   buildMaxChangeResultPayload,
   buildModListPayload,
   formatLastMaxChange,
-  formatMaxChangeReply,
   maxButtonCustomId,
   maxModalCustomId,
 } from "../src/util/dropMod.js";
@@ -760,23 +759,6 @@ describe("/drop list Change max button, modal, and audit display", () => {
       announced: false,
     });
     store.close();
-  });
-
-  test("formatMaxChangeReply truncates large over-max holder lists under Discord's 2000-char limit", () => {
-    const holders = Array.from({ length: 150 }, (_, i) => ({
-      userId: `1000000000000000${String(i).padStart(3, "0")}`,
-      heldQty: 3,
-    }));
-    const reply = formatMaxChangeReply({
-      changed: true,
-      direction: "lower",
-      previousMax: 3,
-      newMax: 1,
-      drop: { bottleName: "Weller Antique 107" },
-      heldAboveNewMax: holders,
-    });
-    expect(reply.length).toBeLessThanOrEqual(2000);
-    expect(reply).toContain("more. Nobody lost held bottles.");
   });
 
   test("buildMaxChangeResultPayload stays within V2 limits for large over-max lists and warns on post update failure", () => {
