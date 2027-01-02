@@ -10,7 +10,9 @@ import { DropCloser, MAX_TIMEOUT_MS } from "../src/util/dropCloser.js";
 import { ERROR_ACCENT_COLOR, WARNING_ACCENT_COLOR } from "../src/util/discordV2.js";
 import { saveImageBuffer } from "../src/util/dropImages.js";
 import {
+  DROP_CANCELED_COLOR,
   DROP_EMBED_COLOR,
+  DROP_LOCKED_COLOR,
   buildDropSettleResultPayload,
   formatDropSettleReply,
   inButtonCustomId,
@@ -18,6 +20,7 @@ import {
 import { wizPublishCustomId } from "../src/util/dropWizard.js";
 import {
   dropPostButtons,
+  dropPostCollapsibles,
   dropPostContainer,
   dropPostFooter,
   dropPostText,
@@ -279,12 +282,43 @@ describe("/drop close and /drop cancel", () => {
     expect(interaction.channelEdits[0].messageId).toBe("msg-drop");
     const editPayload = interaction.channelEdits[0].payload;
     expect(isValidDropV2Payload(editPayload)).toBe(true);
+    expect(dropPostContainer(editPayload).accent_color).toBe(DROP_LOCKED_COLOR);
+    expect(DROP_LOCKED_COLOR).not.toBe(DROP_EMBED_COLOR);
     expect(dropPostFooter(editPayload)).toBe("Locked");
+    expect(dropPostText(editPayload)).toContain("**Locked** — Final allocation");
     expect(dropPostText(editPayload)).toContain("**Allocated**\n1. <@user-1>\n2. <@user-2>");
     const button = dropPostButtons(editPayload)[0];
     expect(button.label).toBe("In");
     expect(button.disabled).toBe(true);
     expect(button.style).toBe(ButtonStyle.Success);
+    store.close();
+  });
+
+  test("locked post moves bottle description into a collapsed section and keeps all member buttons disabled", async () => {
+    const store = memoryDrops();
+    const drop = seedOpenDrop(store, {
+      bottleLimit: 4,
+      maxPerPerson: 2,
+      description: "Notes of toasted oak, vanilla, and dark cherry.",
+    });
+    const command = new Drop(dropClient(store));
+    const interaction = commandInteraction({ subcommand: "close" });
+
+    await command.execute(interaction);
+
+    const editPayload = interaction.channelEdits[0].payload;
+    expect(isValidDropV2Payload(editPayload)).toBe(true);
+    expect(dropPostContainer(editPayload).accent_color).toBe(DROP_LOCKED_COLOR);
+    const collapsibles = dropPostCollapsibles(editPayload);
+    expect(collapsibles).toHaveLength(1);
+    expect(collapsibles[0].items[0].label).toBe("Bottle description");
+    expect(collapsibles[0].items[0].expanded).toBe(false);
+    expect(dropPostText(editPayload)).toContain("Notes of toasted oak, vanilla, and dark cherry.");
+
+    const buttons = dropPostButtons(editPayload);
+    expect(buttons.map((b) => b.label)).toEqual(["In", "Change quantity", "Drop out"]);
+    expect(buttons.every((b) => b.disabled === true)).toBe(true);
+    expect(store.getDrop(drop.id).status).toBe("closed");
     store.close();
   });
 
@@ -305,7 +339,11 @@ describe("/drop close and /drop cancel", () => {
     expect(dropPostFooter(reply)).toBe("Canceled");
     const editPayload = interaction.channelEdits[0].payload;
     expect(isValidDropV2Payload(editPayload)).toBe(true);
+    expect(dropPostContainer(editPayload).accent_color).toBe(DROP_CANCELED_COLOR);
+    expect(DROP_CANCELED_COLOR).not.toBe(DROP_EMBED_COLOR);
+    expect(DROP_CANCELED_COLOR).not.toBe(DROP_LOCKED_COLOR);
     expect(dropPostFooter(editPayload)).toBe("Canceled");
+    expect(dropPostText(editPayload)).toContain("**Canceled** — This drop has been canceled.");
     expect(dropPostText(editPayload)).not.toContain("**Allocated**");
     expect(dropPostButtons(editPayload)[0].disabled).toBe(true);
     store.close();
@@ -576,12 +614,66 @@ describe("DropCloser", () => {
     expect(edits).toHaveLength(1);
     expect(edits[0].messageId).toBe("msg-drop");
     expect(isValidDropV2Payload(edits[0].payload)).toBe(true);
+    expect(dropPostContainer(edits[0].payload).accent_color).toBe(DROP_LOCKED_COLOR);
     expect(dropPostFooter(edits[0].payload)).toBe("Locked");
+    expect(dropPostText(edits[0].payload)).toContain("**Locked** — Final allocation");
     expect(dropPostText(edits[0].payload)).toContain("**Allocated**\n1. <@user-1>\n2. <@user-2>");
     expect(dropPostButtons(edits[0].payload)[0].disabled).toBe(true);
     expect(clock.size).toBe(0);
     closer.stop();
     store.close();
+  });
+
+  test("manual /drop close and DropCloser auto-close (including after restart) produce the exact same V2 payload", async () => {
+    const seedIdentical = (store) => {
+      const drop = store.createDrop(
+        sampleDrop({
+          id: "drop-same",
+          bottleLimit: 5,
+          maxPerPerson: 2,
+          description: "Caramel, rye spice, and long finish.",
+          price: "$64.99",
+          location: "Liquor Barn",
+          closeTime: "2026-10-24T18:00:00.000Z",
+          messageId: "msg-drop",
+        })
+      );
+      store.joinSignup(drop.id, "user-1", {
+        quantity: 2,
+        joinedAt: "2026-10-24T12:00:00.000Z",
+      });
+      store.joinSignup(drop.id, "user-2", {
+        quantity: 1,
+        joinedAt: "2026-10-24T12:00:01.000Z",
+      });
+      return drop;
+    };
+
+    const manualStore = memoryDrops();
+    seedIdentical(manualStore);
+    const command = new Drop(dropClient(manualStore));
+    const manualIx = commandInteraction({ subcommand: "close" });
+    await command.execute(manualIx);
+
+    const autoStore = memoryDrops();
+    seedIdentical(autoStore);
+    const autoEdits = [];
+    const autoClock = createClock(Date.parse("2026-10-24T18:05:00.000Z"));
+    const closer = new DropCloser(channelClient(autoStore, autoEdits), autoClock);
+    await closer.reschedulePending();
+
+    expect(autoEdits).toHaveLength(1);
+    const manualPayload = manualIx.channelEdits[0].payload;
+    const autoPayload = autoEdits[0].payload;
+    expect(isValidDropV2Payload(manualPayload)).toBe(true);
+    expect(isValidDropV2Payload(autoPayload)).toBe(true);
+    expect(autoPayload.flags).toBe(manualPayload.flags);
+    expect(autoPayload.allowedMentions).toEqual(manualPayload.allowedMentions);
+    expect(dropPostContainer(autoPayload)).toEqual(dropPostContainer(manualPayload));
+
+    closer.stop();
+    manualStore.close();
+    autoStore.close();
   });
 
   test("closes overdue drops immediately on reschedulePending after a restart", async () => {

@@ -58,6 +58,16 @@ function dropPostSelectMenus(payload) {
   return selects;
 }
 
+function dropPostCollapsibles(payload) {
+  const collapsibles = [];
+  walkV2Components(payload?.components, (comp) => {
+    if (comp.type === ComponentType.Collapsible) {
+      collapsibles.push(comp);
+    }
+  });
+  return collapsibles;
+}
+
 function isEphemeralPayload(payload) {
   const flags = payload?.flags;
   if (typeof flags?.has === "function") {
@@ -75,13 +85,26 @@ function isEphemeralPayload(payload) {
   return false;
 }
 
-function isValidV2Message(payload) {
+function hasSafeAllowedMentions(payload, { allowedRoleIds = null } = {}) {
+  const allowed = payload?.allowedMentions;
+  if (!allowed || typeof allowed !== "object") return false;
+  if (Array.isArray(allowedRoleIds)) {
+    return (
+      Array.isArray(allowed.roles) &&
+      allowed.roles.length === allowedRoleIds.length &&
+      allowed.roles.every((id, idx) => id === allowedRoleIds[idx]) &&
+      allowed.parse === undefined
+    );
+  }
+  return Array.isArray(allowed.parse) && allowed.parse.length === 0;
+}
+
+function isValidV2Message(payload, options = {}) {
   return (
     hasComponentsV2Flag(payload) &&
     payload?.content === undefined &&
     payload?.embeds === undefined &&
-    Array.isArray(payload?.allowedMentions?.parse) &&
-    payload.allowedMentions.parse.length === 0 &&
+    hasSafeAllowedMentions(payload, options) &&
     Array.isArray(payload?.components) &&
     payload.components.length >= 1 &&
     countV2Components(payload.components) <= MAX_V2_COMPONENTS &&
@@ -89,9 +112,9 @@ function isValidV2Message(payload) {
   );
 }
 
-function isValidDropV2Payload(payload) {
+function isValidDropV2Payload(payload, options = {}) {
   return (
-    isValidV2Message(payload) &&
+    isValidV2Message(payload, options) &&
     payload.components.length === 1 &&
     dropPostContainer(payload)?.type === ComponentType.Container
   );
@@ -99,6 +122,7 @@ function isValidDropV2Payload(payload) {
 
 export {
   dropPostButtons,
+  dropPostCollapsibles,
   dropPostContainer,
   dropPostFooter,
   dropPostMediaUrls,

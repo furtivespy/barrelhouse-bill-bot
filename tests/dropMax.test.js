@@ -23,6 +23,7 @@ import {
 } from "../src/util/dropMod.js";
 import {
   DROP_EMBED_COLOR,
+  DROP_LOCKED_COLOR,
   buildDropContainer,
   buildDropEmbed,
   buildStoredDropMessage,
@@ -450,14 +451,17 @@ describe("/drop max command", () => {
     expect(isValidDropV2Payload(interaction.channelEdits[0].payload)).toBe(true);
     expect(dropPostText(interaction.channelEdits[0].payload)).toContain("max 3 per person");
 
-    // Public reply to drop post with no ping
+    // Public V2 reply to drop post with no ping
     expect(interaction.channelSends).toHaveLength(1);
-    expect(interaction.channelSends[0]).toEqual({
-      content:
-        "Max per person is now 3 for Weller Antique 107. Already in? Press **Change quantity** to ask for more, until the drop is locked.",
-      allowedMentions: { parse: [] },
-      reply: { messageReference: "msg-drop", failIfNotExists: false },
-    });
+    const announcement = interaction.channelSends[0];
+    expect(isValidDropV2Payload(announcement)).toBe(true);
+    expect(dropPostContainer(announcement).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(announcement)).toContain("### Max per person raised to 3");
+    expect(dropPostText(announcement)).toContain(
+      "Max per person is now 3 for Weller Antique 107. Already in? Press **Change quantity** to ask for more, until the drop is locked."
+    );
+    expect(announcement.allowedMentions).toEqual({ parse: [] });
+    expect(announcement.reply).toEqual({ messageReference: "msg-drop", failIfNotExists: false });
 
     const reply = privatePayload(interaction);
     expect(isValidDropV2Payload(reply)).toBe(true);
@@ -501,8 +505,11 @@ describe("/drop max command", () => {
 
     await command.execute(interaction);
     expect(interaction.channelSends).toHaveLength(1);
-    expect(interaction.channelSends[0].content).toStartWith("<@&role-drop> Max per person is now 2");
-    expect(interaction.channelSends[0].allowedMentions).toEqual({ roles: ["role-drop"] });
+    const announcement = interaction.channelSends[0];
+    expect(isValidDropV2Payload(announcement, { allowedRoleIds: ["role-drop"] })).toBe(true);
+    expect(dropPostText(announcement)).toContain("<@&role-drop> Max per person is now 2");
+    expect(announcement.allowedMentions).toEqual({ roles: ["role-drop"] });
+    expect(announcement.reply).toEqual({ messageReference: "msg-drop", failIfNotExists: false });
 
     store.close();
   });
@@ -812,16 +819,20 @@ describe("/drop list Change max button, modal, and audit display", () => {
     expect(formatLastMaxChange(null)).toBeNull();
   });
 
-  test("formatMaxRaiseAnnouncement sets allowedMentions safely", () => {
+  test("formatMaxRaiseAnnouncement renders a compact V2 container and sets allowedMentions safely", () => {
     const noPing = formatMaxRaiseAnnouncement({ bottleName: "Blanton's" }, 2);
+    expect(isValidDropV2Payload(noPing)).toBe(true);
     expect(noPing.allowedMentions).toEqual({ parse: [] });
-    expect(noPing.content).toContain("Max per person is now 2 for Blanton's.");
+    expect(dropPostContainer(noPing).accent_color).toBe(DROP_EMBED_COLOR);
+    expect(dropPostText(noPing)).toContain("### Max per person raised to 2");
+    expect(dropPostText(noPing)).toContain("Max per person is now 2 for Blanton's.");
 
     const withPing = formatMaxRaiseAnnouncement({ bottleName: "Blanton's" }, 2, {
       pingRoleId: "12345",
     });
+    expect(isValidDropV2Payload(withPing, { allowedRoleIds: ["12345"] })).toBe(true);
     expect(withPing.allowedMentions).toEqual({ roles: ["12345"] });
-    expect(withPing.content).toStartWith("<@&12345> ");
+    expect(dropPostText(withPing)).toContain("<@&12345> Max per person is now 2 for Blanton's.");
   });
 });
 
@@ -841,8 +852,10 @@ describe("Locking wording, leftovers, and auto-close audit", () => {
     expect(dropPostText(closeReply)).toContain("Drop locked. Final allocated list posted.");
     const closeEdit = closeCall.channelEdits[0].payload;
     expect(isValidDropV2Payload(closeEdit)).toBe(true);
+    expect(dropPostContainer(closeEdit).accent_color).toBe(DROP_LOCKED_COLOR);
     expect(dropPostFooter(closeEdit)).toBe("Locked");
     const closeText = dropPostText(closeEdit);
+    expect(closeText).toContain("**Locked** — Final allocation");
     expect(closeText).toContain("**Allocated**\n1. <@sam> ×2\n2. <@alex> ×1");
     expect(closeText).toContain("**Bottles left over:** 2 bottles");
 

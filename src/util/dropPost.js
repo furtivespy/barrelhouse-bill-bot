@@ -2,6 +2,8 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  CollapsibleBuilder,
+  CollapsibleItemBuilder,
   ContainerBuilder,
   EmbedBuilder,
   MediaGalleryBuilder,
@@ -23,7 +25,13 @@ import {
   optionalTimestamp,
   requiredText,
 } from "../db/drops.js";
-import { MAX_V2_TEXT_CHARS, WARNING_ACCENT_COLOR, truncateText } from "./discordV2.js";
+import {
+  MAX_COLLAPSIBLE_DESCRIPTION,
+  MAX_COLLAPSIBLE_LABEL,
+  MAX_V2_TEXT_CHARS,
+  WARNING_ACCENT_COLOR,
+  truncateText,
+} from "./discordV2.js";
 import { buildDropImageAttachment } from "./dropImages.js";
 import {
   DEFAULT_TIME_ZONE,
@@ -40,6 +48,8 @@ const OUT_CONFIRM_PREFIX = "drop:out-confirm:";
 const OUT_CANCEL_PREFIX = "drop:out-cancel:";
 const PICK_SELECT_PREFIX = "drop:pick:";
 const DROP_EMBED_COLOR = 0xc4a35a;
+const DROP_LOCKED_COLOR = 0x5865f2;
+const DROP_CANCELED_COLOR = 0xed4245;
 const ALLOCATED_FIELD_LIMIT = 1024;
 const ALLOCATED_TRUNCATION = "\n… Use /drop list for the full list.";
 
@@ -311,7 +321,10 @@ function formatDropSettleReply(action, status) {
   return `That drop is ${status}.`;
 }
 
-function formatAllocatedList(signups = [], { showQuantity = false } = {}) {
+function formatAllocatedList(
+  signups = [],
+  { showQuantity = false, maxLength = ALLOCATED_FIELD_LIMIT } = {}
+) {
   const allocated = signups.filter((row) => row?.status === "allocated");
   if (!allocated.length) return "_None_";
   const lines = allocated.map((row, index) => {
@@ -319,9 +332,12 @@ function formatAllocatedList(signups = [], { showQuantity = false } = {}) {
     return `${index + 1}. <@${row.userId}>${qtySuffix}`;
   });
   const text = lines.join("\n");
-  if (text.length <= ALLOCATED_FIELD_LIMIT) return text;
+  if (text.length <= maxLength) return text;
+  if (maxLength <= 0) return "";
 
-  const budget = ALLOCATED_FIELD_LIMIT - ALLOCATED_TRUNCATION.length;
+  const budget = maxLength - ALLOCATED_TRUNCATION.length;
+  if (budget <= 0) return truncateText(ALLOCATED_TRUNCATION.trim(), maxLength);
+
   const kept = [];
   let size = 0;
   for (const line of lines) {
@@ -718,6 +734,12 @@ function buildDropSettleResultPayload({
   });
 }
 
+function dropAccentColor(status) {
+  if (status === "closed") return DROP_LOCKED_COLOR;
+  if (status === "canceled") return DROP_CANCELED_COLOR;
+  return DROP_EMBED_COLOR;
+}
+
 function buildDropContainer(
   drop,
   counts = {},
@@ -728,12 +750,17 @@ function buildDropContainer(
     counts
   );
 
-  const container = new ContainerBuilder().setAccentColor(DROP_EMBED_COLOR);
+  const container = new ContainerBuilder().setAccentColor(dropAccentColor(drop.status));
 
   const trimmedBottleName =
     typeof drop.bottleName === "string" ? drop.bottleName.trim() : "";
   const title = resolveBottleTitle(drop);
-  const headerText = `## ${title}`;
+  let headerText = `## ${title}`;
+  if (drop.status === "closed") {
+    headerText = `## ${title}\n**Locked** — Final allocation`;
+  } else if (drop.status === "canceled") {
+    headerText = `## ${title}\n**Canceled** — This drop has been canceled.`;
+  }
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerText));
 
   if (imageName) {
@@ -777,40 +804,71 @@ function buildDropContainer(
 
   container.addTextDisplayComponents(new TextDisplayBuilder().setContent(detailsText));
 
-  let closedText = null;
-  if (drop.status === "closed") {
-    const allocatedLines = formatAllocatedList(signups ?? [], {
-      showQuantity: maxPerPerson != null,
-    });
-    const closedParts = [`**Allocated**\n${allocatedLines}`];
-    if (leftOver > 0) {
-      closedParts.push(`**Bottles left over:** ${leftOver} ${bottleWord(leftOver)}`);
-    }
-    closedText = closedParts.join("\n\n");
-  }
-
   const footerText = `-# ${formatDropStatus(drop.status)}`;
-
   const trimmedDescription =
     typeof drop.description === "string" ? drop.description.trim() : "";
-  if (trimmedDescription) {
-    const reservedChars =
-      headerText.length +
-      detailsText.length +
-      (closedText ? closedText.length : 0) +
-      footerText.length;
+
+  if (drop.status === "closed") {
+    const leftOverText =
+      leftOver > 0 ? `\n\n**Bottles left over:** ${leftOver} ${bottleWord(leftOver)}` : "";
+    const allocatedPrefix = "**Allocated**\n";
+    const allocatedBudget = Math.min(
+      ALLOCATED_FIELD_LIMIT,
+      Math.max(
+        0,
+        maxTextChars -
+          headerText.length -
+          detailsText.length -
+          footerText.length -
+          allocatedPrefix.length -
+          leftOverText.length
+      )
+    );
+    const allocatedLines = formatAllocatedList(signups ?? [], {
+      showQuantity: maxPerPerson != null,
+      maxLength: allocatedBudget,
+    });
+    const closedText = `${allocatedPrefix}${allocatedLines}${leftOverText}`;
+
+    container.addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    );
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(closedText));
+
+    if (trimmedDescription) {
+      const descLabel = truncateText("Bottle description", MAX_COLLAPSIBLE_LABEL);
+      const descHint = truncateText(
+        "Expand to view bottle details",
+        MAX_COLLAPSIBLE_DESCRIPTION
+      );
+      const reservedChars =
+        headerText.length +
+        detailsText.length +
+        closedText.length +
+        footerText.length +
+        descLabel.length +
+        descHint.length;
+      const descBudget = Math.max(0, maxTextChars - reservedChars);
+      const descriptionText = truncateText(trimmedDescription, descBudget);
+      if (descriptionText) {
+        container.addCollapsibleComponents(
+          new CollapsibleBuilder().addItems(
+            new CollapsibleItemBuilder()
+              .setLabel(descLabel)
+              .setDescription(descHint)
+              .setExpanded(false)
+              .addTextDisplayComponents(new TextDisplayBuilder().setContent(descriptionText))
+          )
+        );
+      }
+    }
+  } else if (trimmedDescription) {
+    const reservedChars = headerText.length + detailsText.length + footerText.length;
     const descBudget = Math.max(0, maxTextChars - reservedChars);
     const descriptionText = truncateText(trimmedDescription, descBudget);
     if (descriptionText) {
       container.addTextDisplayComponents(new TextDisplayBuilder().setContent(descriptionText));
     }
-  }
-
-  if (closedText) {
-    container.addSeparatorComponents(
-      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
-    );
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(closedText));
   }
 
   container.addSeparatorComponents(
@@ -891,17 +949,24 @@ function buildStoredDropMessage(store, drop, options = {}) {
 }
 
 function formatMaxRaiseAnnouncement(drop, newMax, { pingRoleId = null } = {}) {
-  const base = `Max per person is now ${newMax} for ${drop.bottleName}. Already in? Press **Change quantity** to ask for more, until the drop is locked.`;
-  if (pingRoleId) {
-    const roleId = String(pingRoleId);
-    return {
-      content: `<@&${roleId}> ${base}`,
-      allowedMentions: { roles: [roleId] },
-    };
-  }
+  const title = resolveBottleTitle(drop);
+  const roleId =
+    pingRoleId != null && String(pingRoleId).trim() ? String(pingRoleId).trim() : null;
+  const headerText = `### Max per person raised to ${newMax}`;
+  const base = `Max per person is now ${newMax} for ${title}. Already in? Press **Change quantity** to ask for more, until the drop is locked.`;
+  const bodyText = roleId ? `<@&${roleId}> ${base}` : base;
+  const container = new ContainerBuilder()
+    .setAccentColor(DROP_EMBED_COLOR)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(headerText),
+      new TextDisplayBuilder().setContent(
+        truncateText(bodyText, MAX_V2_TEXT_CHARS - headerText.length)
+      )
+    );
   return {
-    content: base,
-    allowedMentions: { parse: [] },
+    flags: MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: roleId ? { roles: [roleId] } : { parse: [] },
   };
 }
 
@@ -949,6 +1014,9 @@ export {
   ALLOCATED_FIELD_LIMIT,
   DROP_COMMAND_NAME,
   DROP_EMBED_COLOR,
+  DROP_LOCKED_COLOR,
+  DROP_CANCELED_COLOR,
+  dropAccentColor,
   IN_BUTTON_PREFIX,
   QTY_BUTTON_PREFIX,
   OUT_BUTTON_PREFIX,
