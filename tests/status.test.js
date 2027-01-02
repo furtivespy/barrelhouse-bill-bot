@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { MessageFlags } from "discord.js";
 import Status from "../src/commands/slash/status.js";
 import { version } from "../package.json";
+import {
+  dropPostText,
+  isEphemeralPayload,
+  isValidDropV2Payload,
+} from "./helpers/dropV2.js";
 
 function silentLogger() {
   return {
@@ -42,7 +46,7 @@ describe("/status", () => {
     ).toBe("Version: 1.2.3\nUptime: 1m 30s\nServers: 4");
   });
 
-  test("replies with the running version, formatted uptime, and guild count", async () => {
+  test("replies with a private V2 container showing version, uptime, and server count", async () => {
     const status = new Status(statusClient({ serverCount: 3 }));
     const replies = [];
     const originalUptime = process.uptime;
@@ -60,11 +64,17 @@ describe("/status", () => {
     }
 
     expect(replies).toHaveLength(1);
-    expect(replies[0].flags).toBe(MessageFlags.Ephemeral);
-    expect(replies[0].content).toBe(
-      `Version: ${version}\nUptime: 1m 30s\nServers: 3`
-    );
-    expect(replies[0].content).toContain(Status.formatUptime(90));
+    const reply = replies[0];
+    expect(isValidDropV2Payload(reply)).toBe(true);
+    expect(isEphemeralPayload(reply)).toBe(true);
+    expect(reply.content).toBeUndefined();
+    expect(reply.embeds).toBeUndefined();
+
+    const text = dropPostText(reply);
+    expect(text).toContain("## Barrelhouse Bill Status");
+    expect(text).toContain(`**Version:** \`${version}\``);
+    expect(text).toContain(`**Uptime:** ${Status.formatUptime(90)}`);
+    expect(text).toContain("**Servers:** 3");
   });
 
   test("uses interaction.client when the command client has no guild cache", async () => {
@@ -76,9 +86,16 @@ describe("/status", () => {
       reply: async (payload) => replies.push(payload),
     });
 
-    expect(Status.resolveStatusClient({ logger: silentLogger() }, {
-      client: statusClient({ serverCount: 5 }),
-    }).guilds.cache.size).toBe(5);
-    expect(replies[0].content).toContain("Servers: 5");
+    expect(
+      Status.resolveStatusClient(
+        { logger: silentLogger() },
+        {
+          client: statusClient({ serverCount: 5 }),
+        }
+      ).guilds.cache.size
+    ).toBe(5);
+    expect(isValidDropV2Payload(replies[0])).toBe(true);
+    expect(isEphemeralPayload(replies[0])).toBe(true);
+    expect(dropPostText(replies[0])).toContain("**Servers:** 5");
   });
 });

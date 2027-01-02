@@ -16,7 +16,7 @@ Create and manage bourbon bottle drops via the setup wizard, live editing, sign-
 
 ## /ping
 
-Replies ephemerally with a Pong embed and an **Again** button that proves component routing (`ping:again`).
+Replies ephemerally with a Pong Components V2 container and an **Again** button that proves component routing (`ping:again`).
 
 - Seed: none.
 - Reach: `bun run control execute scripts/control-fixtures/ping.js --contains "Pong again!"`.

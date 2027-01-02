@@ -1,6 +1,15 @@
-import { SlashCommandBuilder, MessageFlags } from "discord.js";
+import {
+  ContainerBuilder,
+  MessageFlags,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  SlashCommandBuilder,
+  TextDisplayBuilder,
+} from "discord.js";
 import SlashCommand from "../../base/SlashCommand.js";
 import { version } from "../../../package.json" with { type: "json" };
+
+const STATUS_ACCENT_COLOR = 0xc4a35a;
 
 function formatUptime(totalSeconds) {
   const seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
@@ -28,6 +37,34 @@ function buildStatusLines({
   ].join("\n");
 }
 
+function buildStatusMessage({
+  version: packageVersion = version,
+  uptimeSeconds,
+  serverCount,
+} = {}) {
+  const body = [
+    `**Version:** \`${packageVersion}\``,
+    `**Uptime:** ${formatUptime(uptimeSeconds)}`,
+    `**Servers:** ${serverCount ?? 0}`,
+  ].join("\n");
+
+  const container = new ContainerBuilder()
+    .setAccentColor(STATUS_ACCENT_COLOR)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent("## Barrelhouse Bill Status")
+    )
+    .addSeparatorComponents(
+      new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+    )
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(body));
+
+  return {
+    flags: MessageFlags.Ephemeral | MessageFlags.IsComponentsV2,
+    components: [container],
+    allowedMentions: { parse: [] },
+  };
+}
+
 function resolveStatusClient(commandClient, interaction) {
   if (commandClient?.guilds?.cache) return commandClient;
   if (interaction?.client?.guilds?.cache) return interaction.client;
@@ -50,21 +87,19 @@ class Status extends SlashCommand {
 
   async execute(interaction) {
     const client = resolveStatusClient(this.client, interaction);
-    const content = buildStatusLines({
-      version,
-      uptimeSeconds: process.uptime(),
-      serverCount: client?.guilds?.cache?.size ?? 0,
-    });
-
-    await interaction.reply({
-      content,
-      flags: MessageFlags.Ephemeral,
-    });
+    await interaction.reply(
+      buildStatusMessage({
+        version,
+        uptimeSeconds: process.uptime(),
+        serverCount: client?.guilds?.cache?.size ?? 0,
+      })
+    );
   }
 }
 
 Status.formatUptime = formatUptime;
 Status.buildStatusLines = buildStatusLines;
+Status.buildStatusMessage = buildStatusMessage;
 Status.resolveStatusClient = resolveStatusClient;
 Status.version = version;
 export default Status;
